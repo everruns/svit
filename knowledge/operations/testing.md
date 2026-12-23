@@ -111,23 +111,19 @@ The following scenarios execute with assertions and deterministic output under
   in-memory responses must be reduced before crossing a persistent or
   model-visible value boundary.
 - compile-fail evidence keeps the standard bundle unavailable, and the explicit
-  registry test exposes only the individually registered ports; commit events
-  are notifications, and an atomic
+  registry test exposes only the individually registered ports, and an atomic
   Svit contract read returns an owned value/version pair after inbox and
-  completed-turn transitions. Multiple `Events` observers independently see
-  the same notifications, and empty `Events` and `Outbox` observations return
-  the contract's typed observer error rather than a channel-specific error.
-- model-driven writes appear in the same `Events` stream as host and inbox
-  transitions, and batched commit notifications preserve Lampa's original
-  selected path and expanded branches until the tree resolves again.
-- Lampa's render loop depends only on the Svit contract, events, inbox, and
-  outbox after construction; it reads after commit notifications rather than
-  polling or assembling port state.
-- Lampa receives projected canonical messages into its timeline, renders
-  intermediate model commentary and tool calls, and deduplicates repeated
-  projection reads and optimistically displayed inbox messages by message ID;
-  outbox observation changes completion status without duplicating the final
-  answer.
+  completed-turn transitions.
+- model-driven writes appear in the same journal as host and inbox
+  transitions, and batched commits preserve Lampa's original selected path and
+  expanded branches until the tree resolves again.
+- Lampa's state is one fold over the journal (`App::apply`): the startup
+  backfill and live updates take the same path, a message appears once the
+  journal records it (no local echo), an already folded position changes
+  nothing, and a console reopened on the same journal renders the same
+  timeline and thread history. The fold test drives a real process.
+- Lampa renders intermediate model commentary and tool calls from the
+  journal's canonical messages, and the turn's answer ends the busy state.
 - Lampa collapses a completed tool call and result into one bounded row with a
   success or failure marker, operation, target, and result summary. Port
   `exec` calls use the port name, errors remain visible, and internal tool

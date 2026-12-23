@@ -273,7 +273,8 @@ OPENAI_API_KEY=... cargo run --locked -p lampa
 
 ![Lampa terminal process viewer](docs/lampa.gif)
 
-Lampa shows the conversation beside the complete memory tree, mounts the current
+Lampa shows the conversation beside the complete memory tree, both folded from
+the process journal, mounts the current
 directory read-only at `/mounts/cwd`, and persists each instance in its own
 database. It explicitly registers unrestricted `http` plus model-backed `llm`
 and `spawn` ports as a research host. Reuse an instance name to resume it:

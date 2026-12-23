@@ -26,6 +26,10 @@ All notable changes to Svit will be documented here.
 
 ### Changed
 
+- Lampa builds its whole state as one fold over the journal: a reopened
+  console backfills the newest 4,096 entries through the same path as live
+  updates, and a sent message appears once the journal records it instead of
+  being echoed and reconciled.
 - Advance the Everruns `main` lock to `10d1b8c9` (0.55.0).
 - Update the pinned Rust toolchain to 1.100.0, Turso to 0.8.3, Lampa to
   Tuika 0.13.0 and `tuika-codeformatters` 0.7.0. CI actions and `okf-lint` 0.2.0 move to

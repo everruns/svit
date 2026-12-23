@@ -65,7 +65,9 @@ Consequences:
 | P5 | Script-defined ports, secret handles, grant approval, MCP servers as ports | The GitHub integration flow works end to end with threat entries and tests | Implemented: `HttpSecrets` (TM-CAP-009) and `svit --secret`; a test has an agent write `/lib/github` and call it with a token it never sees. `svit --mcp` attaches a stdio MCP server's tools as `<name>.<tool>` ports (TM-CAP-010); `svit grant`/`revoke` approve HTTP roots, secrets, and MCP servers per instance outside the process, and a running `serve` picks them up (TM-CAP-011) |
 | P6 | Driver trait; experimental no-loop and Lisp-loop drivers | One scenario runs under two drivers | Implemented in `svit-sim`: `Driver` with `Everruns` and `LispLoop` (the loop as `/lib/agent-loop` over the `llm` port), `svit sim --driver`. A test grades one scenario under both; live on gpt-6.1-terra a refund scenario scored 1.0 under both with the same three world calls. The no-loop driver is `svit serve` driven by an outside agent. `Svit` itself still embeds the Everruns loop |
 
-Lampa receives no new features; it is rebuilt on journal folds or retired at P4.
+Lampa is kept and rebuilt on journal folds (decided after P6): its whole state
+is one fold over journal entries, shared by the startup backfill and live
+updates, with no separate history reads or local echo.
 
 ## Alternatives considered
 

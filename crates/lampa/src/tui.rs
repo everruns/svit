@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
 use svit::{
-    Change, ContentPart, Inbox, Journal, JournalRecord, Message, MessageRole, ReasoningContentPart,
-    Svit, SvitError, Value,
+    Change, ContentPart, Inbox, JOURNAL_PAGE, Journal, JournalEntry, JournalRecord, Message,
+    MessageRole, ReasoningContentPart, Svit, SvitError, Value,
 };
 #[cfg(test)]
 use tuika::buffer::Buffer;
@@ -27,6 +27,9 @@ const MAX_PREVIEW_DEPTH: usize = 2;
 const MAX_INLINE_VALUE_BYTES: usize = 160;
 const MAX_TREE_ITEM_PREVIEW_BYTES: usize = 48;
 const RECENT_MESSAGES_LIMIT: usize = 500;
+/// Journal entries folded at startup: enough for the recent conversation
+/// and thread history without reading a long-lived process from position 0.
+const BACKFILL_ENTRIES: u64 = 4096;
 /// Bounded, read-only EventLog window projected beneath `/thread` for Lampa.
 const RECENT_EVENTS_LIMIT: usize = 200;
 /// Children shown under one directory row.
@@ -187,10 +190,6 @@ impl Default for ThreadHistory {
 }
 
 impl ThreadHistory {
-    fn set_events(&mut self, events: Vec<Value>) {
-        self.events = Value::Array(events);
-    }
-
     fn push_event(&mut self, event: Value) {
         let Value::Array(events) = &mut self.events else {
             self.events = Value::Array(vec![event]);
@@ -617,9 +616,8 @@ struct App {
     /// A row path to reselect once the tree resolves it again.
     pending_selection: Option<String>,
     timeline: Vec<TimelineEntry>,
-    seen_message_ids: BTreeSet<String>,
-    /// Local input IDs awaiting Everruns' canonical replacement message.
-    pending_user_ids: VecDeque<String>,
+    /// Last journal position folded into this state.
+    position: u64,
     working: bool,
     failure: Option<String>,
     version: u64,
@@ -655,8 +653,7 @@ impl App {
             thread_history: Arc::new(ThreadHistory::default()),
             pending_selection: None,
             timeline: Vec::new(),
-            seen_message_ids: BTreeSet::new(),
-            pending_user_ids: VecDeque::new(),
+            position: 0,
             working: false,
             failure: None,
             version,
@@ -759,36 +756,48 @@ impl App {
         self.memory_window = self.tree.resolve(&self.rows, self.memory_viewport_height);
     }
 
-    fn push_user(&mut self, message: Message) {
-        let id = message.id.to_string();
-        if self.push_message(message) {
-            self.pending_user_ids.push_back(id);
+    /// Folds one journal entry into the console state.
+    ///
+    /// Decision: this is the only way process and conversation state enters
+    /// Lampa, for the startup backfill and for live updates alike. Entries
+    /// arrive once each in position order, so nothing is echoed locally,
+    /// reconciled, or deduplicated by message ID; an entry at or before the
+    /// last folded position is ignored.
+    fn apply(&mut self, entry: &JournalEntry) {
+        if entry.position <= self.position {
+            return;
         }
+        self.position = entry.position;
+        if let Some(message) = entry.message() {
+            self.append_message(message);
+        }
+        match &entry.record {
+            JournalRecord::Commit(change) => self.refresh_process(change),
+            JournalRecord::Event(event) => self.append_thread_event(serialized_value(
+                serde_json::to_value(&**event).expect("Svit events serialize"),
+            )),
+            _ => {}
+        }
+        if entry.answers_turn() {
+            self.working = false;
+        }
+    }
+
+    /// The operator sent a message; it appears once the journal records it.
+    fn submitted(&mut self) {
         self.working = true;
     }
 
-    fn push_message(&mut self, message: Message) -> bool {
-        if self.reconcile_pending_user(&message) {
-            return false;
-        }
-        if self.seen_message_ids.insert(message.id.to_string()) {
-            Arc::make_mut(&mut self.thread_history).push_message(serialized_value(
-                serde_json::to_value(&message).expect("Svit messages serialize"),
-            ));
-            self.refresh_thread_history();
-            self.timeline
-                .push(TimelineEntry::Message(Box::new(message)));
-            return true;
-        }
-        false
-    }
-
-    fn set_thread_events(&mut self, events: Vec<Value>) {
-        Arc::make_mut(&mut self.thread_history).set_events(events);
+    fn append_message(&mut self, message: Message) {
+        Arc::make_mut(&mut self.thread_history).push_message(serialized_value(
+            serde_json::to_value(&message).expect("Svit messages serialize"),
+        ));
         self.refresh_thread_history();
+        self.timeline
+            .push(TimelineEntry::Message(Box::new(message)));
     }
 
-    fn push_thread_event(&mut self, event: Value) {
+    fn append_thread_event(&mut self, event: Value) {
         Arc::make_mut(&mut self.thread_history).push_event(event);
         self.refresh_thread_history();
     }
@@ -801,42 +810,6 @@ impl App {
             self.nodes.invalidate_overlay(path);
         }
         self.rows = tree_rows(&self.nodes);
-    }
-
-    fn reconcile_pending_user(&mut self, canonical: &Message) -> bool {
-        if canonical.role != MessageRole::User {
-            return false;
-        }
-        let Some(pending_id) = self.pending_user_ids.front() else {
-            return false;
-        };
-        let Some(TimelineEntry::Message(pending)) = self.timeline.iter_mut().find(|entry| {
-            matches!(
-                entry,
-                TimelineEntry::Message(message) if message.id.to_string() == *pending_id
-            )
-        }) else {
-            return false;
-        };
-        if pending.content != canonical.content
-            || pending.controls != canonical.controls
-            || pending.metadata != canonical.metadata
-        {
-            return false;
-        }
-
-        let pending_id = self
-            .pending_user_ids
-            .pop_front()
-            .expect("the pending user message was just resolved");
-        self.seen_message_ids.remove(&pending_id);
-        self.seen_message_ids.insert(canonical.id.to_string());
-        **pending = canonical.clone();
-        true
-    }
-
-    fn finish_turn(&mut self) {
-        self.working = false;
     }
 
     fn push_error(&mut self, error: String) {
@@ -1103,27 +1076,13 @@ enum AppAction {
 }
 
 pub async fn run(mut svit: Svit, model: String) -> Result<(), String> {
-    let recent_events = svit
-        .recent_events(RECENT_EVENTS_LIMIT)
-        .await
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .map(|event| serialized_value(serde_json::to_value(event).expect("Svit events serialize")))
-        .collect();
     let mut app = App::new(MemoryView::version(&svit), model);
-    app.set_thread_events(recent_events);
-    for message in svit
-        .recent_messages(RECENT_MESSAGES_LIMIT)
-        .await
-        .map_err(|error| error.to_string())?
-    {
-        app.push_message(message);
-    }
     let inbox = svit.inbox();
     let mut journal = svit
         .journal_tail()
         .await
         .map_err(|error| error.to_string())?;
+    backfill(&mut app, &journal).await?;
     svit.start().map_err(|error| error.to_string())?;
 
     let ui_result = run_terminal(&mut app, &svit, &inbox, &mut journal).await;
@@ -1133,6 +1092,27 @@ pub async fn run(mut svit: Svit, model: String) -> Result<(), String> {
     }
     block_result?;
     ui_result
+}
+
+/// Folds the newest [`BACKFILL_ENTRIES`] journal entries before the cursor,
+/// through the same [`App::apply`] as live updates.
+async fn backfill(app: &mut App, journal: &Journal) -> Result<(), String> {
+    let head = journal.position();
+    let mut after = head.saturating_sub(BACKFILL_ENTRIES);
+    while after < head {
+        let page = journal
+            .read(after, JOURNAL_PAGE)
+            .await
+            .map_err(|error| error.to_string())?;
+        let Some(last) = page.last() else {
+            break;
+        };
+        after = last.position;
+        for entry in page.iter().filter(|entry| entry.position <= head) {
+            app.apply(entry);
+        }
+    }
+    Ok(())
 }
 
 /// Prints Lampa's Ukrainian signature after the terminal session is restored.
@@ -1172,22 +1152,8 @@ impl AsyncFrameSource for LampaFrameSource<'_> {
             // feed the timeline, and an answered turn ends the busy state.
             match self.journal.ready().await {
                 Ok(entries) => {
-                    for entry in entries {
-                        if let Some(message) = entry.message() {
-                            self.app.push_message(message);
-                        }
-                        match &entry.record {
-                            JournalRecord::Commit(change) => self.app.refresh_process(change),
-                            JournalRecord::Event(event) => {
-                                self.app.push_thread_event(serialized_value(
-                                    serde_json::to_value(&**event).expect("Svit events serialize"),
-                                ));
-                            }
-                            _ => {}
-                        }
-                        if entry.answers_turn() {
-                            self.app.finish_turn();
-                        }
+                    for entry in &entries {
+                        self.app.apply(entry);
                     }
                 }
                 Err(SvitError::LoopFailed(error)) => {
@@ -1214,11 +1180,10 @@ impl AsyncFrameSource for LampaFrameSource<'_> {
         match self.app.handle(&event) {
             AppAction::Continue => UpdateResult::Dirty,
             AppAction::Submit(text) => {
-                let message = Message::user(text);
-                if let Err(error) = self.inbox.send(message.clone()).await {
+                if let Err(error) = self.inbox.send(Message::user(text)).await {
                     self.app.push_error(error.to_string());
                 } else {
-                    self.app.push_user(message);
+                    self.app.submitted();
                 }
                 UpdateResult::Dirty
             }
@@ -2397,7 +2362,9 @@ fn status_view(app: &App, theme: &Theme) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use everruns_test_support::{LLMSIM_MODEL_ID, LlmSimConfig, llm_sim_provider};
+    use everruns_test_support::{
+        LLMSIM_MODEL_ID, LlmSimConfig, SimToolCall, SimTurn, llm_sim_provider,
+    };
     use svit::{Mount, Reasoner, ReasoningText, value};
     use tuika::testing::{grid, render};
 
@@ -2584,6 +2551,84 @@ mod tests {
             .iter()
             .map(|span| span.content.as_ref())
             .collect()
+    }
+
+    fn rendered_timeline(app: &App) -> String {
+        timeline_lines(&app.timeline, 100, &lampa_theme())
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The console is a fold over the journal: live updates, a reopened
+    /// console's backfill, and a repeated entry all reach the same state.
+    #[tokio::test]
+    async fn the_console_is_a_fold_over_the_journal() {
+        let mut svit = Svit::builder("svit://local/lampa/fold")
+            .unwrap()
+            .reasoner(Reasoner::new(
+                LLMSIM_MODEL_ID,
+                llm_sim_provider(LlmSimConfig::scripted(vec![
+                    SimTurn::ToolCalls(vec![SimToolCall {
+                        name: "write".into(),
+                        arguments: serde_json::json!({"path": "/memory/color", "value": "blue"}),
+                        id: None,
+                    }]),
+                    SimTurn::Assistant("Stored blue.".into()),
+                ])),
+            ))
+            .build()
+            .await
+            .unwrap();
+        let inbox = svit.inbox();
+        let mut journal = svit.journal_tail().await.unwrap();
+        let mut live = App::new(MemoryView::version(&svit), "test".into());
+        backfill(&mut live, &journal).await.unwrap();
+        svit.start().unwrap();
+
+        inbox.send(Message::user("Remember blue.")).await.unwrap();
+        live.submitted();
+        // Nothing is echoed: the message appears once the journal has it.
+        assert!(live.timeline.is_empty());
+        while live.working {
+            let entry = tokio::time::timeout(Duration::from_secs(10), journal.next())
+                .await
+                .expect("the turn answers")
+                .unwrap()
+                .expect("the loop keeps running");
+            live.apply(&entry);
+        }
+        let text = rendered_timeline(&live);
+        assert_eq!(text.matches("Remember blue.").count(), 1, "{text}");
+        assert_eq!(text.matches("Stored blue.").count(), 1, "{text}");
+
+        // The turn's inbox acknowledgement commits just after the answer;
+        // once the loop is idle the console has folded every commit.
+        drop(inbox);
+        svit.block().await.unwrap();
+        for entry in journal.ready().await.unwrap() {
+            live.apply(&entry);
+        }
+        assert_eq!(live.version, MemoryView::version(&svit));
+
+        // A console opened now folds the same entries from the journal.
+        let mut reopened = App::new(MemoryView::version(&svit), "test".into());
+        backfill(&mut reopened, &svit.journal_tail().await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(rendered_timeline(&reopened), text);
+        assert_eq!(reopened.position, live.position);
+        assert_eq!(
+            reopened.thread_history.events.to_json(),
+            live.thread_history.events.to_json()
+        );
+
+        // An entry already folded changes nothing.
+        for entry in journal.read(0, JOURNAL_PAGE).await.unwrap() {
+            live.apply(&entry);
+        }
+        assert_eq!(rendered_timeline(&live), text);
     }
 
     /// Drives the console against a real process, not the in-memory double.
@@ -2871,7 +2916,7 @@ mod tests {
         );
         expand_paths(&mut app, &["/memory", "/memory/release"]);
 
-        app.push_message(Message::assistant("Stored in memory."));
+        app.append_message(Message::assistant("Stored in memory."));
 
         // Lampa owns the thread projection, so the committed tree around it
         // keeps both its version and its resolved nodes.
@@ -3027,11 +3072,11 @@ mod tests {
             "memory": {}
         }));
         let mut app = App::new(0, "test".into());
-        app.set_thread_events(vec![value!({
+        app.append_thread_event(value!({
             "type": "input.message",
             "data": {"text": "remember this"}
-        })]);
-        app.push_message(Message::user("remember this"));
+        }));
+        app.append_message(Message::user("remember this"));
         app.tree.expand("/".into());
         app.tree.expand("/thread".into());
         app.tree.expand("/thread/events".into());
@@ -3193,7 +3238,7 @@ mod tests {
     fn command_click_resolves_a_transcript_url() {
         let mut app = test_app(value!({}), 0);
         app.app
-            .push_message(Message::assistant("Visit https://everruns.com/ now."));
+            .append_message(Message::assistant("Visit https://everruns.com/ now."));
         let probes = layout(&mut app, 90, 24);
         let theme = lampa_theme();
         let root = build_view(&mut app.app, Rect::new(0, 0, 90, 24), &theme, &probes);
@@ -3218,9 +3263,7 @@ mod tests {
 
     #[test]
     fn timeline_projects_llm_commentary_and_tool_calls_from_svit_events() {
-        let optimistic_user = Message::user("Inspect memory.");
-        let canonical_user = Message::user("Inspect memory.");
-        assert_ne!(optimistic_user.id, canonical_user.id);
+        let user = Message::user("Inspect memory.");
         let mut commentary = serde_json::to_value(Message::assistant(
             "I’ll inspect the memory tree before continuing.",
         ))
@@ -3234,10 +3277,9 @@ mod tests {
             serde_json::json!({"path": "/memory"}),
         )];
         let mut app = App::new(0, "test".into());
-        app.push_user(optimistic_user);
-        app.push_message(canonical_user);
-        app.push_message(serde_json::from_value(commentary).unwrap());
-        app.push_message(tool_call);
+        app.append_message(user);
+        app.append_message(serde_json::from_value(commentary).unwrap());
+        app.append_message(tool_call);
 
         let lines = timeline_lines(&app.timeline, 80, &lampa_theme());
         let rendered = lines
@@ -3250,7 +3292,7 @@ mod tests {
         assert_eq!(
             app.timeline.len(),
             3,
-            "projection and optimistic inbox display must not duplicate messages"
+            "each journal message is one timeline entry"
         );
     }
 
@@ -3775,7 +3817,7 @@ mod tests {
     fn transcript_wheel_direction_uses_its_wrapped_height() {
         let mut app = test_app(value!({}), 0);
         app.app
-            .push_message(Message::assistant("word ".repeat(600)));
+            .append_message(Message::assistant("word ".repeat(600)));
         let probes = layout(&mut app, 90, 24);
         let transcript = probes.transcript.rect();
         let bottom = app.app.transcript_scroll.offset();
@@ -3800,7 +3842,7 @@ mod tests {
     fn transcript_wheel_reversal_updates_the_next_rendered_frame() {
         let mut app = test_app(value!({}), 0);
         for index in 0..12 {
-            app.app.push_message(Message::assistant(format!(
+            app.app.append_message(Message::assistant(format!(
                 "message-{index:02} {}",
                 "word ".repeat(80)
             )));
@@ -3854,7 +3896,7 @@ mod tests {
     fn dragging_transcript_text_does_not_change_the_memory_tree() {
         let mut app = test_app(value!({"memory": {"alpha": 1}}), 0);
         app.app
-            .push_message(Message::assistant("hello selectable world"));
+            .append_message(Message::assistant("hello selectable world"));
         let probes = layout(&mut app, 90, 24);
         let transcript = probes.transcript.rect();
         let selected = app.app.tree.selected().cloned();
@@ -3953,9 +3995,8 @@ mod tests {
             3,
             "sim",
         );
-        app.push_user(Message::user("Remember the release color."));
-        app.push_message(Message::assistant("Stored in memory."));
-        app.finish_turn();
+        app.append_message(Message::user("Remember the release color."));
+        app.append_message(Message::assistant("Stored in memory."));
         let theme = lampa_theme();
         let probes = UiProbes::default();
         let root = build_view(&mut app, Rect::new(0, 0, 90, 24), &theme, &probes);
