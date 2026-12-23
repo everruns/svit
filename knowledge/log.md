@@ -1,5 +1,15 @@
 # Svit Knowledge Update Log
 
+## 2026-12-23
+
+* **Everruns upgrade**: The Everruns `main` lock moves from `1ad53124`
+  (0.53.1) to `10d1b8c9` (0.55.0) in the workspace and the personal-agent eval
+  lock. `Capability::system_prompt_contribution` now receives the capability
+  config, so `ProcessCapability` takes and ignores it. The upgrade brings the
+  registry versions the Everruns lock requires (jsonschema 0.66, serde-saphyr
+  3.1, fancy-regex 0.21, regex 1.13.2). `granit-parser` stays at 3.1.0, the
+  version Everruns locks, because 3.1.1 is within the seven-day release hold.
+
 ## 2026-11-20
 
 * **Dependency refresh**: Rust 1.99.0 to 1.100.0, Turso 0.8.1 to 0.8.3, Tuika

@@ -1585,7 +1585,11 @@ impl Capability for ProcessCapability {
         "Typed access to the owning Svit process"
     }
 
-    async fn system_prompt_contribution(&self, _context: &SystemPromptContext) -> Option<String> {
+    async fn system_prompt_contribution(
+        &self,
+        _context: &SystemPromptContext,
+        _config: &serde_json::Value,
+    ) -> Option<String> {
         let mut contribution =
             "Your durable thread and workspace belong to one Svit process. Use absolute paths \
              with discover, read, stat, write, remove, and exec. Reusable Lisp scripts live \

@@ -17,9 +17,9 @@ All notable changes to Svit will be documented here.
 
 ### Changed
 
+- Advance the Everruns `main` lock to `10d1b8c9` (0.55.0).
 - Update the pinned Rust toolchain to 1.100.0, Turso to 0.8.3, Lampa to
-  Tuika 0.13.0 and `tuika-codeformatters` 0.7.0, and advance the Everruns
-  `main` lock to `1ad53124` (0.53.1). CI actions and `okf-lint` 0.2.0 move to
+  Tuika 0.13.0 and `tuika-codeformatters` 0.7.0. CI actions and `okf-lint` 0.2.0 move to
   their current releases.
 - Lampa and runnable OpenAI examples now use GPT-6.1 Terra by default.
   Explicit model selections and recorded evaluation baselines are unchanged.
