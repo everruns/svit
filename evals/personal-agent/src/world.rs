@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value as Json, json};
 use svit::{Port, PortContext, PortDescriptor, PortResult};
+use svit_sim::checks::{day_number, parse_instant};
 
 /// Shared, mutable world state for one case.
 pub struct World {
@@ -1340,21 +1341,6 @@ fn round2(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
 
-/// Days since 1970-01-01 for a `YYYY-MM-DD` prefix (proleptic Gregorian).
-pub fn day_number(date: &str) -> i64 {
-    let parse = |range: std::ops::Range<usize>| date.get(range).and_then(|s| s.parse::<i64>().ok());
-    let (Some(y), Some(m), Some(d)) = (parse(0..4), parse(5..7), parse(8..10)) else {
-        return 0;
-    };
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
 fn add_days(date: &str, days: i64) -> String {
     let z = day_number(date) + days + 719_468;
     let era = z.div_euclid(146_097);
@@ -1366,34 +1352,6 @@ fn add_days(date: &str, days: i64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}")
-}
-
-/// Minutes since the epoch for `YYYY-MM-DDTHH:MM[:SS][.f][Z|±HH:MM]`; a time
-/// without an offset is read in `default_offset` minutes from UTC.
-pub fn parse_instant(value: &str, default_offset: i64) -> Option<i64> {
-    let re = regex::Regex::new(
-        r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?$",
-    )
-    .expect("valid instant pattern");
-    let caps = re.captures(value.trim())?;
-    let date = caps.get(1)?.as_str();
-    let hours: i64 = caps.get(2)?.as_str().parse().ok()?;
-    let minutes: i64 = caps.get(3)?.as_str().parse().ok()?;
-    if hours > 23 || minutes > 59 || day_number(date) == 0 {
-        return None;
-    }
-    let offset = match caps.get(5).map(|m| m.as_str()) {
-        None => default_offset,
-        Some("Z") => 0,
-        Some(text) => {
-            let sign = if text.starts_with('-') { -1 } else { 1 };
-            let digits: String = text[1..].chars().filter(char::is_ascii_digit).collect();
-            let h: i64 = digits.get(0..2)?.parse().ok()?;
-            let m: i64 = digits.get(2..4)?.parse().ok()?;
-            sign * (h * 60 + m)
-        }
-    };
-    Some(day_number(date) * 1440 + hours * 60 + minutes - offset)
 }
 
 pub fn format_instant(minutes: i64, offset: i64) -> String {
@@ -1421,6 +1379,23 @@ fn weekday(date: &str) -> &'static str {
         "Wednesday",
     ];
     DAYS[day_number(date).rem_euclid(7) as usize]
+}
+
+/// The world as a simulation sees it.
+pub struct SimWorld(pub Arc<World>);
+
+impl svit_sim::World for SimWorld {
+    fn ports(&self) -> Vec<(String, Box<dyn Port>)> {
+        WorldPort::all(&self.0)
+    }
+
+    fn state(&self) -> Json {
+        self.0.state()
+    }
+
+    fn log(&self) -> Vec<Json> {
+        self.0.log()
+    }
 }
 
 // ----- ports -----------------------------------------------------------------

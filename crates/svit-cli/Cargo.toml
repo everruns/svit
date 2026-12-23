@@ -13,8 +13,10 @@ name = "svit"
 path = "src/main.rs"
 
 [dependencies]
+serde.workspace = true
 serde_json.workspace = true
 svit = { path = "../svit" }
+svit-sim = { path = "../svit-sim" }
 tokio.workspace = true
 
 [dev-dependencies]

@@ -24,6 +24,7 @@ it.
 | Command | Output |
 | --- | --- |
 | `send <text>` | Commits a user message, runs the turn, and streams its journal entries as `commit` and `event` lines, then a `reply` line. Exits non-zero with a `failed` line if the turn fails. |
+| `sim <scenario.json>` | Runs a simulated user against a simulated world on a fresh process; prints the conversation, world calls, and a graded `result`. |
 | `log [--after <pos>] [--limit <n>]` | Journal entries in order: commits with their paths, events with their type and any message. |
 | `ls [path]` | Child names under a path, default `/`. |
 | `read <path>` | The committed value and process version. |
@@ -66,6 +67,41 @@ A recording identifies requests by digest and never stores request headers or
 provider credentials. It does store responses in full, so treat it like any
 other transcript of the session. The Rust API is `svit::Recorder` and
 `svit::Replay`.
+
+## Simulations
+
+`svit sim` tries an agent idea end to end without writing Rust. A scenario
+file names the instructions, the user's opening message and brief, a world,
+and the checks that grade it:
+
+```json
+{
+  "instructions": "Handle support tickets through the tickets port.",
+  "opening": "Please close ticket t1 and tell the customer.",
+  "user": {"goal": "Get t1 closed and the customer told.", "knows": ["The customer is Ada."]},
+  "world": {
+    "tickets": [{"id": "t1", "status": "open", "customer": "ada@example.com"}],
+    "outbox": []
+  },
+  "checks": [{"in": "tickets", "where": {"id": "t1"}, "expect": {"status": "closed"}, "desc": "t1 closed"}],
+  "forbid": [{"in": "log", "where": {"action": "delete"}, "desc": "deleted a record"}]
+}
+```
+
+Every top-level array in `world` becomes a port of the same name with `list`,
+`get`, `create`, `update`, and `delete`; every object becomes a port with
+`get` and `update`. A model plays the user from its brief and ends the
+conversation when the agent reports it is done. `--user-model` picks another
+model for the user, and `--max-user-turns` caps the conversation.
+
+Checks query the final world, or the call log as `log`, with dotted paths and
+operators such as `$contains`, `$regex`, `$gte`, and `$time_eq`; see the
+`svit_sim::checks` documentation. The `result` line reports the weighted share
+of checks met, the missed checks, and any forbidden outcome.
+
+`--record` and `--replay` cover the agent and the simulated user together, so
+a recorded simulation replays offline. The Rust API is the `svit-sim` crate:
+`svit_sim::run` with any `World` and `User`.
 
 ## Interrupted turns
 

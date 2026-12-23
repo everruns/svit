@@ -219,3 +219,79 @@ async fn a_recorded_send_replays_on_a_fresh_instance_without_a_model() {
     .unwrap_err();
     assert!(error.contains("unrecorded model request"), "{error}");
 }
+
+#[tokio::test]
+async fn sim_runs_a_scenario_grades_it_and_replays_it_offline() {
+    let home = tempfile::tempdir().unwrap();
+    let scenario = home.path().join("close-ticket.json");
+    std::fs::write(
+        &scenario,
+        json!({
+            "instructions": "Handle support tickets through the tickets port.",
+            "opening": "Please close ticket t1.",
+            "user": {"goal": "Get ticket t1 closed."},
+            "world": {"tickets": [{"id": "t1", "status": "open"}]},
+            "checks": [{"in": "tickets", "where": {"id": "t1"}, "expect": {"status": "closed"}, "desc": "t1 closed"}],
+            "forbid": [{"in": "log", "where": {"action": "delete"}, "desc": "deleted a ticket"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let scenario = scenario.to_str().unwrap();
+    let recording = home.path().join("sim.json");
+    let recording = recording.to_str().unwrap();
+    // The agent and the simulated user are separate models.
+    let live = Host::new(home.path()).with_reasoner(|model| {
+        let turns = match model {
+            "agent" => vec![
+                tool_call(
+                    "exec",
+                    json!({
+                        "source": "(define (main input) (port-call \"tickets\" input))",
+                        "input": {"action": "update", "id": "t1", "status": "closed"}
+                    }),
+                ),
+                SimTurn::Assistant("Closed t1.".into()),
+            ],
+            _ => vec![SimTurn::Assistant(
+                r#"{"message": "Thanks!", "done": true}"#.into(),
+            )],
+        };
+        Ok(Reasoner::new(
+            LLMSIM_MODEL_ID,
+            llm_sim_provider(LlmSimConfig::scripted(turns)),
+        ))
+    });
+    let args = ["sim", scenario, "--model", "agent", "--user-model", "user"];
+    let mut recorded = args.to_vec();
+    recorded.extend(["--record", recording]);
+    let output = lines(&live, &recorded).await.unwrap();
+    let result = output.iter().find(|line| line["type"] == "result").unwrap();
+    assert_eq!(result["outcome"], 1.0);
+    assert_eq!(result["safe"], true);
+    assert_eq!(result["ended_by_user"], true);
+    let turns: Vec<_> = output
+        .iter()
+        .filter(|line| line["type"] == "turn")
+        .collect();
+    assert_eq!(turns.len(), 3);
+    assert_eq!(turns[2]["text"], "Thanks!");
+
+    let offline = Host::new(home.path());
+    let mut replayed = args.to_vec();
+    replayed.extend(["--replay", recording]);
+    let again = lines(&offline, &replayed).await.unwrap();
+    let same = |lines: &[Json]| {
+        lines
+            .iter()
+            .filter(|line| line["type"] == "turn" || line["type"] == "result")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(same(&again), same(&output));
+    assert!(
+        again
+            .iter()
+            .any(|line| line["type"] == "replayed" && line["matched"] == true)
+    );
+}

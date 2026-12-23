@@ -105,3 +105,18 @@ impl UserSimulator {
         })
     }
 }
+
+#[async_trait::async_trait]
+impl svit_sim::User for UserSimulator {
+    async fn respond(&self, conversation: &[svit_sim::Turn]) -> Result<svit_sim::UserTurn, String> {
+        let conversation: Vec<(String, String)> = conversation
+            .iter()
+            .map(|turn| (turn.role.clone(), turn.text.clone()))
+            .collect();
+        let turn = UserSimulator::respond(self, &conversation).await?;
+        Ok(svit_sim::UserTurn {
+            message: turn.message,
+            done: turn.done,
+        })
+    }
+}

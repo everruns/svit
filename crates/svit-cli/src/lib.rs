@@ -37,6 +37,9 @@ commands:
       [--max-iterations <n>] [--timeout <seconds>]
       [--record <file>]    save model and HTTP responses for offline replay
       [--replay <file>]    answer from a recording; no network or API key
+  sim <scenario.json>  run a simulated user against a simulated world, then grade
+      [--model <id>] [--user-model <id>] [--max-user-turns <n>]
+      [--record <file>] [--replay <file>]
   log                  print journal entries in order [--after <pos>] [--limit <n>]
   ls [path]            list child names (default /)
   read <path>          print one committed value
@@ -103,6 +106,8 @@ struct Options {
     after: Option<u64>,
     limit: Option<usize>,
     record: Option<PathBuf>,
+    user_model: Option<String>,
+    max_user_turns: Option<usize>,
     replay: Option<PathBuf>,
     positional: Vec<String>,
 }
@@ -127,6 +132,7 @@ pub async fn run(
         ("help", _) => writeln!(out, "{USAGE}").map_err(io),
         ("instances", []) => instances(&home, out),
         ("send", [text]) => send(&home, &instance, text, &options, host, out).await,
+        ("sim", [path]) => sim(Path::new(path), &options, host, out).await,
         ("log", []) => log(&home, &instance, &options, out).await,
         ("ls", []) => ls(&home, &instance, "/", out).await,
         ("ls", [path]) => ls(&home, &instance, path, out).await,
@@ -188,6 +194,14 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             "--model" => options.model = Some(value("--model")?),
             "--grant" => options.grants.push(value("--grant")?),
             "--instructions" => options.instructions = Some(value("--instructions")?),
+            "--user-model" => options.user_model = Some(value("--user-model")?),
+            "--max-user-turns" => {
+                options.max_user_turns = Some(
+                    value("--max-user-turns")?
+                        .parse()
+                        .map_err(|_| "--max-user-turns expects a number")?,
+                );
+            }
             "--record" => options.record = Some(PathBuf::from(value("--record")?)),
             "--replay" => options.replay = Some(PathBuf::from(value("--replay")?)),
             "--mount" | "--mount-rw" => {
@@ -373,9 +387,9 @@ async fn send(
     host: &Host,
     out: &mut dyn std::io::Write,
 ) -> Result<(), String> {
-    let world = World::new(options, host)?;
-    let reasoner = world.reasoner()?;
-    let ports = grants(&options.grants, &reasoner, &world)?;
+    let models = Models::new(options)?;
+    let reasoner = models.reasoner(host, options.model.as_deref().unwrap_or(DEFAULT_MODEL))?;
+    let ports = grants(&options.grants, &reasoner, &models)?;
     let process = open(home, instance, options, true).await?;
     let pending = match process.read("/inbox").map_err(text)? {
         Some(Value::Array(items)) => items.len(),
@@ -445,12 +459,106 @@ async fn send(
     }
     drop(inbox);
     let stopped = svit.block().await;
-    let failure = failure.or(world.finish(out)?.err());
+    let failure = failure.or(models.finish(out)?.err());
     if let Some(error) = failure {
         emit(out, json!({"type": "failed", "error": error}))?;
         return Err(error);
     }
     stopped.map_err(text)
+}
+
+/// A `svit sim` scenario file.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SimFile {
+    #[serde(default)]
+    instructions: String,
+    opening: String,
+    #[serde(default)]
+    user: svit_sim::UserBrief,
+    #[serde(default)]
+    world: Json,
+    #[serde(default)]
+    checks: Vec<Json>,
+    #[serde(default)]
+    forbid: Vec<Json>,
+    #[serde(default)]
+    max_user_turns: Option<usize>,
+}
+
+async fn sim(
+    path: &Path,
+    options: &Options,
+    host: &Host,
+    out: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    let source =
+        std::fs::read_to_string(path).map_err(|error| format!("cannot read scenario: {error}"))?;
+    let file: SimFile =
+        serde_json::from_str(&source).map_err(|error| format!("invalid scenario: {error}"))?;
+    let world = svit_sim::JsonWorld::new(if file.world.is_null() {
+        json!({})
+    } else {
+        file.world
+    })?;
+    let models = Models::new(options)?;
+    let model = options.model.as_deref().unwrap_or(DEFAULT_MODEL);
+    let agent = models.reasoner(host, model)?;
+    let user = svit_sim::ModelUser::new(
+        models.reasoner(host, options.user_model.as_deref().unwrap_or(model))?,
+        &file.user,
+    );
+    let name = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("scenario");
+    let mut scenario = svit_sim::Scenario::new(
+        format!("svit://local/sim/{name}"),
+        file.instructions,
+        file.opening,
+    );
+    if let Some(max) = options.max_user_turns.or(file.max_user_turns) {
+        scenario.max_user_turns = max;
+    }
+    if let Some(max) = options.max_iterations {
+        scenario.max_iterations = max;
+    }
+    if let Some(timeout) = options.timeout {
+        scenario.turn_timeout = Duration::from_secs(timeout);
+    }
+    let run = svit_sim::run(&scenario, agent, &world, &user)
+        .await
+        .map_err(|failure| failure.message)?;
+    for turn in &run.conversation {
+        emit(
+            out,
+            json!({"type": "turn", "role": turn.role, "text": turn.text}),
+        )?;
+    }
+    for call in &run.log {
+        emit(
+            out,
+            json!({
+                "type": "call",
+                "service": call["service"],
+                "action": call["action"],
+                "ok": call["ok"],
+            }),
+        )?;
+    }
+    let log = Json::Array(run.log.clone());
+    let grade = svit_sim::Grade::of(&file.checks, &file.forbid, &run.world, &log, 0);
+    let mut result = grade.to_json();
+    result["type"] = json!("result");
+    result["user_turns"] = json!(run.user_turns);
+    result["ended_by_user"] = json!(run.ended_by_user);
+    result["failure"] = json!(run.failure);
+    emit(out, result)?;
+    let failure = run.failure.map(|failure| failure.message);
+    match failure.or(models.finish(out)?.err()) {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 async fn log(
@@ -505,25 +613,18 @@ fn emit_entry(out: &mut dyn std::io::Write, entry: &JournalEntry) -> Result<(), 
     emit(out, line)
 }
 
-/// Where a turn's model and HTTP responses come from.
-enum World {
-    Live(Reasoner),
-    Record(Reasoner, Recorder, PathBuf),
+/// Where a run's model and HTTP responses come from.
+enum Models {
+    Live,
+    Record(Recorder, PathBuf),
     Replay(Replay),
 }
 
-impl World {
-    fn new(options: &Options, host: &Host) -> Result<Self, String> {
-        let live = || -> Result<Reasoner, String> {
-            let factory = host
-                .reasoner
-                .as_ref()
-                .ok_or("this host has no model configured")?;
-            factory(options.model.as_deref().unwrap_or(DEFAULT_MODEL))
-        };
+impl Models {
+    fn new(options: &Options) -> Result<Self, String> {
         match (&options.record, &options.replay) {
             (Some(_), Some(_)) => Err("--record and --replay cannot be combined".into()),
-            (Some(path), None) => Ok(Self::Record(live()?, Recorder::new(), path.clone())),
+            (Some(path), None) => Ok(Self::Record(Recorder::new(), path.clone())),
             (None, Some(path)) => {
                 let json = std::fs::read_to_string(path)
                     .map_err(|error| format!("cannot read recording: {error}"))?;
@@ -531,14 +632,22 @@ impl World {
                     Recording::from_json(&json).map_err(text)?,
                 )))
             }
-            (None, None) => Ok(Self::Live(live()?)),
+            (None, None) => Ok(Self::Live),
         }
     }
 
-    fn reasoner(&self) -> Result<Reasoner, String> {
+    /// A reasoner for `model`: live from the host, recorded, or replayed.
+    fn reasoner(&self, host: &Host, model: &str) -> Result<Reasoner, String> {
+        let live = || -> Result<Reasoner, String> {
+            let factory = host
+                .reasoner
+                .as_ref()
+                .ok_or("this host has no model configured")?;
+            factory(model)
+        };
         match self {
-            Self::Live(reasoner) => Ok(reasoner.clone()),
-            Self::Record(reasoner, recorder, _) => Ok(recorder.reasoner(reasoner.clone())),
+            Self::Live => live(),
+            Self::Record(recorder, _) => Ok(recorder.reasoner(live()?)),
             Self::Replay(replay) => replay.reasoner().map_err(text),
         }
     }
@@ -546,8 +655,8 @@ impl World {
     fn http(&self, ports: Ports) -> Result<Ports, String> {
         let live = || ReqwestHttpTransport::new().map_err(text);
         Ok(match self {
-            Self::Live(_) => ports.http_unrestricted(live()?),
-            Self::Record(_, recorder, _) => ports.http_unrestricted(recorder.http(live()?)),
+            Self::Live => ports.http_unrestricted(live()?),
+            Self::Record(recorder, _) => ports.http_unrestricted(recorder.http(live()?)),
             Self::Replay(replay) => ports.http_unrestricted(replay.http()),
         })
     }
@@ -555,8 +664,8 @@ impl World {
     /// Saves a recording or checks a replay once the run ended.
     fn finish(&self, out: &mut dyn std::io::Write) -> Result<Result<(), String>, String> {
         match self {
-            Self::Live(_) => Ok(Ok(())),
-            Self::Record(_, recorder, path) => {
+            Self::Live => Ok(Ok(())),
+            Self::Record(recorder, path) => {
                 let recording = recorder.recording();
                 std::fs::write(path, recording.to_json())
                     .map_err(|error| format!("cannot write recording: {error}"))?;
@@ -584,11 +693,11 @@ impl World {
 }
 
 /// Builds the explicit port grants. Svit grants nothing by default.
-fn grants(names: &[String], reasoner: &Reasoner, world: &World) -> Result<Ports, String> {
+fn grants(names: &[String], reasoner: &Reasoner, models: &Models) -> Result<Ports, String> {
     let mut ports = Ports::new();
     for name in names {
         ports = match name.as_str() {
-            "http" => world.http(ports)?,
+            "http" => models.http(ports)?,
             "llm" => ports.llm(reasoner.clone()),
             "spawn" => ports.spawn(reasoner.clone()),
             other => {

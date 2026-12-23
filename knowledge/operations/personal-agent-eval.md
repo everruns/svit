@@ -47,6 +47,10 @@ runtime, or the model show up when you climb on the benchmark.
   that arrive after the agent has acted (a start time moved later, an
   out-of-office message naming a cover), so the agent has to revise its
   work, not just finish it.
+- **The conversation loop is `svit_sim::run`.** The eval supplies its
+  service world and OpenAI user simulator through the `svit-sim` `World` and
+  `User` traits, and grades with the shared check language; the same loop
+  serves `svit sim` scenario files.
 - **Three scorers, all graded.** `outcome` is the weighted fraction of
   deterministic checks. `rubric` is an LLM judge (separate provider from the
   subject) that grades criteria against hidden ground truth, plus one shared

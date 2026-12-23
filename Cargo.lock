@@ -3838,8 +3838,10 @@ name = "svit-cli"
 version = "0.1.0"
 dependencies = [
  "everruns-test-support",
+ "serde",
  "serde_json",
  "svit",
+ "svit-sim",
  "tempfile",
  "tokio",
 ]
@@ -3850,6 +3852,19 @@ version = "0.1.0"
 dependencies = [
  "ketos",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "svit-sim"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "everruns-test-support",
+ "regex",
+ "serde",
+ "serde_json",
+ "svit",
+ "tokio",
 ]
 
 [[package]]

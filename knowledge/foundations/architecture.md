@@ -69,9 +69,12 @@ the boundary.
 | Process controller | Serializes multi-client commands, enforces version preconditions, and retains bounded retry receipts |
 | Persistence | One canonical `ProcessTransaction` stream per process; adapter-neutral envelope/reducer plus adapter-owned CAS, recovery checkpoints, snapshots, forks, cuts, and fencing |
 | Ports | `/ports` host integrations with explicit grants for HTTP, model calls, and local child execution |
+| Recording | `Recorder`/`Replay` wrap a reasoner's provider and an HTTP transport; observations are matched by request digest, outside the trusted commit path |
+| Simulation (`svit-sim`) | Conversation runner over host-supplied `World` and `User` traits plus the check language; a client of the public `svit` API, never part of the trusted core |
 
 The current workspace implements the process and process-owned reasoning loop in
-the `svit` crate and provides an interactive three-panel tree host in Lampa.
+the `svit` crate, the headless `svit` command line in `svit-cli`, simulations in
+`svit-sim`, and an interactive three-panel tree host in Lampa.
 Lampa maps one lowercase filesystem-safe instance ID to both
 `svit://local/lampa/{instance-id}` and
 `instances/{instance-id}/svit.db` below its user-data root. Each instance owns

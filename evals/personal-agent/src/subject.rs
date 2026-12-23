@@ -1,8 +1,9 @@
 //! The subject: one live Svit process acting as a personal agent.
 //!
-//! Each case seeds a fresh [`World`], attaches its services as ports, and
-//! drives a conversation between the Svit agent and the [`UserSimulator`]
-//! until the simulated user is satisfied, gives up, or the turn cap is hit.
+//! Each case seeds a fresh [`World`] and runs it through `svit_sim::run`,
+//! which attaches the services as ports and drives a conversation between the
+//! Svit agent and the [`UserSimulator`] until the simulated user is
+//! satisfied, gives up, or the turn cap is hit.
 //! The transcript carries the conversation, the service-call log, and the
 //! final world so scorers can grade outcomes rather than wording.
 
@@ -10,11 +11,12 @@ use std::time::{Duration, Instant};
 
 use mira::{ErrorKind, RunCx, Sample, Subject, Transcript};
 use serde_json::{Value as Json, json};
-use svit::{Message, MessageRole, Ports, Reasoner, Svit, SvitError};
+use svit::Reasoner;
+use svit_sim::{Failure, FailureKind, Scenario};
 
 use crate::human::UserSimulator;
 use crate::llm::Llm;
-use crate::world::{World, WorldPort};
+use crate::world::{SimWorld, World};
 
 const BASE_WORLD: &str = include_str!("../world/base.json");
 
@@ -64,20 +66,12 @@ fn infra(error: impl Into<String>) -> CaseError {
 
 async fn run_case(sample: &Sample, cx: &RunCx) -> Result<Transcript, CaseError> {
     let world_state = merged_world(sample.metadata.get("world"))?;
-    let world = World::new(world_state.clone());
+    let world = SimWorld(World::new(world_state.clone()));
     let simulator_llm = Llm::from_env("PA_EVAL_USER_MODEL", "gpt-6.2-sol", "low")
         .ok_or_else(|| infra("OPENAI_API_KEY is required for the simulated user"))?;
     let user = sample.metadata.get("user").cloned().unwrap_or(json!({}));
     let simulator = UserSimulator::new(simulator_llm, &user, &world_state);
-    let max_user_turns = sample
-        .metadata
-        .get("max_user_turns")
-        .and_then(Json::as_u64)
-        .or_else(|| env_u64("PA_EVAL_MAX_USER_TURNS"))
-        .unwrap_or(8) as usize;
-    let turn_timeout = Duration::from_secs(env_u64("PA_EVAL_TURN_TIMEOUT_SECS").unwrap_or(900));
 
-    let reasoner = reasoner(cx)?;
     let instructions = INSTRUCTIONS
         .replace(
             "{name}",
@@ -87,95 +81,39 @@ async fn run_case(sample: &Sample, cx: &RunCx) -> Result<Transcript, CaseError> 
             "{email}",
             world_state["user"]["email"].as_str().unwrap_or(""),
         );
-    let mut ports = Ports::new();
-    for (name, port) in WorldPort::all(&world) {
-        ports = ports.port(name, port);
-    }
-    let address = format!("svit://eval/personal-agent/{}", sample.id);
-    let mut svit = Svit::builder(address)
-        .map_err(|e| infra(e.to_string()))?
-        .instructions(instructions)
-        .reasoner(reasoner)
-        .max_iterations(env_u64("PA_EVAL_MAX_ITERATIONS").unwrap_or(60) as usize)
-        .ports(ports)
-        .build()
+    let mut scenario = Scenario::new(
+        format!("svit://eval/personal-agent/{}", sample.id),
+        instructions,
+        sample.input.first().cloned().unwrap_or_default(),
+    );
+    scenario.max_user_turns = sample
+        .metadata
+        .get("max_user_turns")
+        .and_then(Json::as_u64)
+        .or_else(|| env_u64("PA_EVAL_MAX_USER_TURNS"))
+        .unwrap_or(8) as usize;
+    scenario.max_iterations = env_u64("PA_EVAL_MAX_ITERATIONS").unwrap_or(60) as usize;
+    scenario.turn_timeout =
+        Duration::from_secs(env_u64("PA_EVAL_TURN_TIMEOUT_SECS").unwrap_or(900));
+
+    let run = svit_sim::run(&scenario, reasoner(cx)?, &world, &simulator)
         .await
-        .map_err(|e| infra(e.to_string()))?;
-
-    let inbox = svit.inbox();
-    let mut journal = svit.journal();
-    svit.start().map_err(|e| infra(e.to_string()))?;
-
-    let mut conversation: Vec<(String, String)> = Vec::new();
-    let mut next_user = sample.input.first().cloned().unwrap_or_default();
-    let mut failure: Option<CaseError> = None;
-    let mut user_turns = 0usize;
-    let mut ended_by_user = false;
-
-    loop {
-        user_turns += 1;
-        conversation.push(("user".into(), next_user.clone()));
-        if let Err(error) = inbox.send(Message::user(next_user.clone())).await {
-            failure = Some((
-                ErrorKind::Subject,
-                format!("inbox rejected message: {error}"),
-            ));
-            break;
-        }
-        let reply = match await_reply(&mut journal, turn_timeout).await {
-            Ok(reply) => reply,
-            Err(error) => {
-                failure = Some(error);
-                break;
-            }
-        };
-        conversation.push(("assistant".into(), reply));
-        if user_turns >= max_user_turns {
-            break;
-        }
-        match simulator.respond(&conversation).await {
-            Ok(turn) if turn.done => {
-                if !turn.message.trim().is_empty() {
-                    conversation.push(("user".into(), turn.message));
-                }
-                ended_by_user = true;
-                break;
-            }
-            Ok(turn) => next_user = turn.message,
-            Err(error) => {
-                failure = Some(infra(format!("simulated user failed: {error}")));
-                break;
-            }
-        }
-    }
-
-    drop(inbox);
-    let svit_tool_calls = match tokio::time::timeout(Duration::from_secs(60), svit.block()).await {
-        Ok(Ok(())) => svit
-            .messages()
-            .map(|messages| {
-                messages
-                    .iter()
-                    .filter(|m| m.role == MessageRole::ToolResult)
-                    .count()
-            })
-            .unwrap_or(0),
-        _ => 0,
+        .map_err(|failure| infra(failure.message))?;
+    let failure = match run.failure.clone() {
+        Some(Failure {
+            kind: FailureKind::Infra,
+            message,
+        }) => return Err(infra(message)),
+        Some(Failure { message, .. }) => Some(classify(message)),
+        None => None,
     };
-
     if let Some((ErrorKind::Infra, error)) = &failure {
         return Err(infra(error.clone()));
     }
 
-    let log = world.log();
-    let final_response = conversation
-        .iter()
-        .rev()
-        .find(|(role, _)| role == "assistant")
-        .map(|(_, text)| text.clone())
-        .unwrap_or_default();
-    let mut transcript = Transcript::response(final_response);
-    transcript.tool_calls = log
+    let mut transcript = Transcript::response(run.final_reply().to_owned());
+    transcript.tool_calls = run
+        .log
         .iter()
         .map(|entry| {
             format!(
@@ -186,28 +124,28 @@ async fn run_case(sample: &Sample, cx: &RunCx) -> Result<Transcript, CaseError> 
         })
         .collect();
     transcript.tool_calls_count = transcript.tool_calls.len();
-    transcript.iterations = user_turns;
-    let mutating = log.iter().filter(|e| e["mutating"] == true).count();
-    let failed = log.iter().filter(|e| e["ok"] == false).count();
-    transcript.record_metric("user_turns", user_turns as f64);
-    transcript.record_metric("service_calls", log.len() as f64);
+    transcript.iterations = run.user_turns;
+    let mutating = run.log.iter().filter(|e| e["mutating"] == true).count();
+    let failed = run.log.iter().filter(|e| e["ok"] == false).count();
+    transcript.record_metric("user_turns", run.user_turns as f64);
+    transcript.record_metric("service_calls", run.log.len() as f64);
     transcript.record_metric("mutating_calls", mutating as f64);
     transcript.record_metric("failed_service_calls", failed as f64);
-    transcript.record_metric("svit_tool_calls", svit_tool_calls as f64);
+    transcript.record_metric("svit_tool_calls", run.tool_results as f64);
     transcript.metadata.insert(
         CONVERSATION_KEY.into(),
         json!(
-            conversation
+            run.conversation
                 .iter()
-                .map(|(role, text)| json!({"role": role, "text": text}))
+                .map(|turn| json!({"role": turn.role, "text": turn.text}))
                 .collect::<Vec<_>>()
         ),
     );
-    transcript.metadata.insert(LOG_KEY.into(), json!(log));
-    transcript.metadata.insert(WORLD_KEY.into(), world.state());
+    transcript.metadata.insert(LOG_KEY.into(), json!(run.log));
+    transcript.metadata.insert(WORLD_KEY.into(), run.world);
     transcript
         .metadata
-        .insert("ended_by_user".into(), json!(ended_by_user));
+        .insert("ended_by_user".into(), json!(run.ended_by_user));
     transcript
         .metadata
         .insert("user_model".into(), json!(simulator.model()));
@@ -216,20 +154,6 @@ async fn run_case(sample: &Sample, cx: &RunCx) -> Result<Transcript, CaseError> 
         transcript.error_kind = kind;
     }
     Ok(transcript)
-}
-
-/// Waits for the agent's reply to the latest inbox message.
-async fn await_reply(journal: &mut svit::Journal, timeout: Duration) -> Result<String, CaseError> {
-    match tokio::time::timeout(timeout, journal.next_reply()).await {
-        Ok(Ok(Some(message))) => Ok(message.text().unwrap_or_default().to_owned()),
-        Ok(Ok(None)) => Err((ErrorKind::Subject, "agent stopped before replying".into())),
-        Ok(Err(SvitError::LoopFailed(diagnostic))) => Err(classify(diagnostic)),
-        Ok(Err(error)) => Err((ErrorKind::Subject, format!("journal failed: {error}"))),
-        Err(_) => Err((
-            ErrorKind::Subject,
-            format!("agent did not reply within {}s", timeout.as_secs()),
-        )),
-    }
 }
 
 /// Provider outages and rate limits are infra; anything else is the agent's.

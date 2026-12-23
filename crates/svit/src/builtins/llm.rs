@@ -5,6 +5,24 @@ use super::{MAX_PORT_INPUT_BYTES, Port, PortContext, PortDescriptor, PortResult}
 use crate::Reasoner;
 
 impl Reasoner {
+    /// Runs one stateless completion: no process, tools, or history.
+    ///
+    /// Hosts use it for model work beside a process, such as a simulated user
+    /// or a judge, through the same provider (and so the same [`Recorder`]
+    /// or [`Replay`]) as the process itself.
+    ///
+    /// [`Recorder`]: crate::Recorder
+    /// [`Replay`]: crate::Replay
+    pub async fn complete(
+        &self,
+        instructions: impl Into<String>,
+        prompt: impl Into<String>,
+    ) -> crate::SvitResult<String> {
+        self.run_once(Some(instructions.into()), prompt.into())
+            .await
+            .map_err(|()| crate::SvitError::Reasoning("completion failed".into()))
+    }
+
     async fn run_once(&self, system_prompt: Option<String>, prompt: String) -> Result<String, ()> {
         let instructions = system_prompt
             .filter(|prompt| !prompt.trim().is_empty())

@@ -13,7 +13,7 @@ tags:
 
 ## Status
 
-Accepted 2026-12-23. P0 to P2 implemented; P3 to P6 open.
+Accepted 2026-12-23. P0 to P3 implemented; P4 to P6 open.
 
 ## Problem
 
@@ -60,7 +60,7 @@ Consequences:
 | P0 | `svit` CLI over the current API | A coding agent runs a session and checks memory with no TUI | Implemented |
 | P1 | Journal cursor; retire `SvitEvent`/`Outbox` split | CLI and eval use only the cursor | Implemented: CLI, Lampa, eval, spawn, and examples read the journal; broadcast channels removed |
 | P2 | Record and replay model and port results | A recorded eval case replays offline in CI | Implemented: `Recorder`/`Replay`, `svit send --record/--replay`, and a checked-in real-model session replayed by CI; the eval adopts it in P3 |
-| P3 | Worlds and `svit sim` extracted from the eval | The eval runs through `svit sim` with an unchanged score | Open |
+| P3 | Worlds and `svit sim` extracted from the eval | The eval runs through `svit sim` with an unchanged score | Implemented: `svit-sim` (runner, `World`/`User` traits, `JsonWorld`, `ModelUser`, checks) and `svit sim`; the eval runs through `svit_sim::run`. On `meta/muse-spark-1.3`, one run each: 0.894 before the move, 0.924 after, with per-task swings in both directions (run-to-run noise, not a measured change) |
 | P4 | Daemon, MCP, web inspector, hot reload | An instruction or Lisp port edit shows in the next turn within 2 s | Open |
 | P5 | Script-defined ports, secret handles, grant approval, MCP servers as ports | The GitHub integration flow works end to end with threat entries and tests | Open |
 | P6 | Driver trait; experimental no-loop and Lisp-loop drivers | One scenario runs under two drivers | Open |

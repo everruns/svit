@@ -3720,8 +3720,20 @@ dependencies = [
  "async-trait",
  "everruns-drivers",
  "mira-eval",
- "regex",
  "reqwest",
+ "serde",
+ "serde_json",
+ "svit",
+ "svit-sim",
+ "tokio",
+]
+
+[[package]]
+name = "svit-sim"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "regex",
  "serde",
  "serde_json",
  "svit",

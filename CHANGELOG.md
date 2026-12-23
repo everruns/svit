@@ -35,6 +35,12 @@ All notable changes to Svit will be documented here.
 
 ### Added
 
+- Add the `svit-sim` crate and `svit sim <scenario.json>`: a simulated user
+  plays against a simulated JSON world on a fresh process, and checks grade
+  the final world and call log. Recording and replay cover the user too. The
+  personal-agent eval now runs through `svit_sim::run`. Add
+  `Reasoner::complete` for one-shot model calls beside a process.
+
 - Add `svit::Recorder` and `svit::Replay` to record a run's model and HTTP
   responses and replay them offline, and `svit send --record/--replay`. A
   request missing from the recording fails the run; request headers and

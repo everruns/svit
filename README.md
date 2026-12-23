@@ -255,7 +255,10 @@ cargo run --locked -p svit-cli -- read /memory
 ```
 
 Instances live under `.svit/` in the current directory. Ports are granted only
-with `--grant http|llm|spawn`. See the [command line guide](docs/cli.md).
+with `--grant http|llm|spawn`. `send --record` and `--replay` rerun a
+real-model turn offline, and `svit sim` plays a simulated user against a
+simulated world from one JSON file and grades the result. See the
+[command line guide](docs/cli.md).
 
 ## Lampa process console
 
