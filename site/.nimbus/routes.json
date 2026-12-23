@@ -5,6 +5,7 @@
     "/",
     "/404",
     "/changelog",
+    "/cli",
     "/control-protocol",
     "/events",
     "/memory",

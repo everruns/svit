@@ -18,6 +18,7 @@ hostile multi-tenant isolation boundary.
 ## Documents
 
 - [Overview](https://svit.everruns.com/overview/index.md)
+- [Command line](https://svit.everruns.com/cli/index.md)
 - [Vision](https://svit.everruns.com/vision/index.md)
 - [Control protocol](https://svit.everruns.com/control-protocol/index.md)
 - [Security](https://svit.everruns.com/security/index.md)

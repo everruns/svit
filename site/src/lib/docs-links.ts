@@ -1,5 +1,6 @@
 const routeBySource = new Map([
   ["README.md", "/overview/"],
+  ["docs/cli.md", "/cli/"],
   ["docs/vision.md", "/vision/"],
   ["docs/control-protocol.md", "/control-protocol/"],
   ["SECURITY.md", "/security/"],

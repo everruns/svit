@@ -16,6 +16,7 @@ const sourceByRoute = new Map([
   ["/memory/", "docs/memory.md"],
   ["/ports/", "docs/ports.md"],
   ["/events/", "docs/events.md"],
+  ["/cli/", "docs/cli.md"],
   ["/vision/", "docs/vision.md"],
   ["/control-protocol/", "docs/control-protocol.md"],
   ["/security/", "SECURITY.md"],

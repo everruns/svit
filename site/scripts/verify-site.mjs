@@ -8,6 +8,7 @@ const pages = [
   "memory",
   "ports",
   "events",
+  "cli",
   "vision",
   "control-protocol",
   "security",
