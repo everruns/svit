@@ -15,6 +15,7 @@ use serde_json::{Value as Json, json};
 use svit::{Inbox, Journal, Message, MessageRole, Script, Svit, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
+use crate::inspect::Query;
 use crate::{
     DEFAULT_MODEL, DEFAULT_TURN_TIMEOUT_SECS, Host, Models, Options, entry_json, grants, open,
     parse_value, text,
@@ -67,8 +68,23 @@ pub(crate) async fn serve(
     server.reload().await?;
     let mut lines = reader.lines();
     let mut ticker = tokio::time::interval(RELOAD_INTERVAL);
+    let (queries, mut inspector) = tokio::sync::mpsc::channel::<Query>(16);
+    if let Some(port) = options.inspect {
+        let port = crate::inspect::start(port, queries).await?;
+        eprintln!("svit serve: inspector at http://127.0.0.1:{port}/");
+    } else {
+        drop(queries);
+    }
     loop {
         tokio::select! {
+            Some(query) = inspector.recv() => {
+                let result = match query.tool {
+                    "read" => server.read(&query.arguments),
+                    "ls" => server.ls(&query.arguments),
+                    _ => server.log(&query.arguments).await,
+                };
+                let _ = query.reply.send(result);
+            }
             line = lines.next_line() => {
                 let Some(line) = line.map_err(|error| error.to_string())? else {
                     break;
@@ -312,6 +328,9 @@ impl Server<'_> {
 
     fn ls(&mut self, arguments: &Json) -> Result<Json, String> {
         let path = arguments["path"].as_str().unwrap_or("/");
+        if !path.starts_with('/') {
+            return Err("path must be an absolute process path".into());
+        }
         let running = self.running()?;
         let entries = running.svit.discover(path).map_err(text)?;
         Ok(json!({"path": path, "entries": entries}))

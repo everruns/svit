@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Svit inspector</title>
+<style>
+  :root { color-scheme: light dark; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  body { margin: 0; display: grid; grid-template-columns: 18rem 1fr 26rem; height: 100vh; }
+  section { overflow: auto; padding: .75rem; border-right: 1px solid #8884; }
+  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; opacity: .6; margin: 0 0 .5rem; }
+  ul { list-style: none; margin: 0; padding-left: .9rem; }
+  li > span { cursor: pointer; }
+  li > span:hover, li > span.on { text-decoration: underline; }
+  pre { margin: 0; white-space: pre-wrap; word-break: break-word; }
+  .entry { padding: .2rem 0; border-bottom: 1px solid #8882; }
+  .commit { color: #2f7d32; } .event { color: #3a5fcd; } .muted { opacity: .55; }
+</style>
+</head>
+<body>
+<section><h2>Tree</h2><ul id="tree"></ul></section>
+<section><h2 id="path">/</h2><pre id="value"></pre></section>
+<section><h2>Journal</h2><div id="journal"></div></section>
+<script>
+// Every value shown here is process data, which agents and scripts write.
+// It is only ever set through textContent, never parsed as markup.
+const api = async (route, params) => {
+  const response = await fetch(route + "?" + new URLSearchParams(params));
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error);
+  return body;
+};
+const join = (parent, name) => (parent === "/" ? "" : parent) + "/" + name;
+let selected = "/";
+
+async function show(path) {
+  selected = path;
+  document.getElementById("path").textContent = path;
+  try {
+    const read = await api("/api/read", { path });
+    document.getElementById("value").textContent =
+      "v" + read.version + "\n" + JSON.stringify(read.value, null, 2);
+  } catch (error) {
+    document.getElementById("value").textContent = String(error);
+  }
+}
+
+async function expand(list, path) {
+  list.replaceChildren();
+  const { entries } = await api("/api/ls", { path });
+  for (const name of entries) {
+    const child = join(path, name);
+    const item = document.createElement("li");
+    const label = document.createElement("span");
+    label.textContent = name;
+    const nested = document.createElement("ul");
+    label.addEventListener("click", async () => {
+      show(child);
+      if (nested.childElementCount) nested.replaceChildren();
+      else expand(nested, child).catch(() => {});
+    });
+    item.append(label, nested);
+    list.append(item);
+  }
+}
+
+const textOf = (message) => {
+  const parts = Array.isArray(message.content) ? message.content : [];
+  const text = parts.map((part) => part.text || "").join("").trim();
+  return message.role + (text ? ": " + text.slice(0, 200) : "");
+};
+
+let after = 0;
+async function follow() {
+  try {
+    const { entries } = await api("/api/log", { after, limit: 200 });
+    const journal = document.getElementById("journal");
+    for (const entry of entries) {
+      after = entry.position;
+      const row = document.createElement("div");
+      row.className = "entry " + entry.type;
+      const detail = entry.type === "commit"
+        ? "v" + entry.version + " " + entry.paths.join(", ")
+        : (entry.event || "") + (entry.message ? " · " + textOf(entry.message) : "");
+      row.textContent = entry.position + " " + entry.type + " " + detail;
+      journal.prepend(row);
+      if (entry.type === "commit") show(selected);
+    }
+  } catch (error) {
+    // The process may be restarting after an instruction change.
+  }
+  setTimeout(follow, 1000);
+}
+
+expand(document.getElementById("tree"), "/").catch(() => {});
+show("/");
+follow();
+</script>
+</body>
+</html>

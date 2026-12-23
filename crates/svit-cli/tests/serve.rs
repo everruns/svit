@@ -154,6 +154,106 @@ async fn serve_answers_mcp_and_hot_reloads_scripts_and_instructions() {
     server.await.unwrap().unwrap();
 }
 
+/// Sends one raw HTTP request and returns the status code and body.
+async fn http(port: u16, method: &str, target: &str, host: &str) -> (u16, String) {
+    use tokio::io::AsyncReadExt;
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let request =
+        format!("{method} {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    let status = response[9..12].parse().unwrap();
+    let body = response.split_once("\r\n\r\n").unwrap().1.to_owned();
+    (status, body)
+}
+
+#[tokio::test]
+async fn the_inspector_serves_read_only_state_to_loopback_hosts_only() {
+    let home = tempfile::tempdir().unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let host = Host::new(home.path()).with_reasoner(|_model| {
+        Ok(Reasoner::new(
+            LLMSIM_MODEL_ID,
+            llm_sim_provider(LlmSimConfig::scripted(Vec::new())),
+        ))
+    });
+    let (client_writer, server_reader) = tokio::io::duplex(1 << 16);
+    let (server_writer, client_reader) = tokio::io::duplex(1 << 16);
+    let args = vec!["--inspect".to_owned(), port.to_string()];
+    let server = tokio::spawn(async move {
+        serve(args, &host, BufReader::new(server_reader), server_writer).await
+    });
+    let mut client = Client {
+        writer: client_writer,
+        lines: BufReader::new(client_reader).lines(),
+        next_id: 0,
+    };
+    client.request("initialize", json!({})).await;
+    client
+        .call("write", json!({"path": "/memory/color", "value": "blue"}))
+        .await;
+
+    let local = format!("127.0.0.1:{port}");
+    let (status, page) = http(port, "GET", "/", &local).await;
+    assert_eq!(status, 200);
+    assert!(page.contains("Svit inspector"));
+    let (status, body) = http(port, "GET", "/api/read?path=%2Fmemory%2Fcolor", &local).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<Json>(&body).unwrap()["value"],
+        "blue"
+    );
+    let (_, body) = http(port, "GET", "/api/ls?path=/", &format!("localhost:{port}")).await;
+    assert!(
+        serde_json::from_str::<Json>(&body).unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("memory"))
+    );
+    let (_, body) = http(port, "GET", "/api/log?after=0&limit=500", &local).await;
+    let entries = serde_json::from_str::<Json>(&body).unwrap()["entries"].clone();
+    assert!(entries.as_array().unwrap().iter().any(|entry| {
+        entry["type"] == "commit"
+            && entry["paths"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("/memory/color"))
+    }));
+
+    // THREAT[TM-INF-003]: a rebinding page sends its own Host header, and the
+    // inspector never changes state.
+    assert_eq!(
+        http(
+            port,
+            "GET",
+            "/api/read?path=/memory",
+            &format!("evil.test:{port}")
+        )
+        .await
+        .0,
+        403
+    );
+    assert_eq!(
+        http(port, "POST", "/api/read?path=/memory", &local).await.0,
+        405
+    );
+    assert_eq!(
+        http(port, "GET", "/api/read?path=memory", &local).await.0,
+        400
+    );
+    assert_eq!(http(port, "GET", "/nothing", &local).await.0, 404);
+
+    drop(client);
+    server.await.unwrap().unwrap();
+}
+
 #[test]
 fn the_svit_binary_answers_mcp_on_stdout() {
     use std::io::{BufRead, Write};

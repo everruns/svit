@@ -3844,6 +3844,7 @@ dependencies = [
  "svit-sim",
  "tempfile",
  "tokio",
+ "url",
 ]
 
 [[package]]

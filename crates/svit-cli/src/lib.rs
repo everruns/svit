@@ -10,6 +10,7 @@
 //! state between invocations other than the instance store, so any surface
 //! (this CLI, a daemon, a web inspector) sees the same committed process.
 
+mod inspect;
 mod serve;
 
 use std::path::{Path, PathBuf};
@@ -43,7 +44,8 @@ commands:
       [--model <id>] [--user-model <id>] [--max-user-turns <n>]
       [--record <file>] [--replay <file>]
   serve                serve the instance as an MCP server on stdio
-      [--watch-instructions <file>] [--watch-lib <dir>] and send's flags
+      [--watch-instructions <file>] [--watch-lib <dir>] [--inspect <port>]
+      and send's flags
   log                  print journal entries in order [--after <pos>] [--limit <n>]
   ls [path]            list child names (default /)
   read <path>          print one committed value
@@ -113,6 +115,7 @@ struct Options {
     user_model: Option<String>,
     watch_instructions: Option<PathBuf>,
     watch_lib: Option<PathBuf>,
+    inspect: Option<u16>,
     max_user_turns: Option<usize>,
     replay: Option<PathBuf>,
     positional: Vec<String>,
@@ -234,6 +237,13 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
                 options.watch_instructions = Some(PathBuf::from(value("--watch-instructions")?));
             }
             "--watch-lib" => options.watch_lib = Some(PathBuf::from(value("--watch-lib")?)),
+            "--inspect" => {
+                options.inspect = Some(
+                    value("--inspect")?
+                        .parse()
+                        .map_err(|_| "--inspect expects a port")?,
+                );
+            }
             "--max-user-turns" => {
                 options.max_user_turns = Some(
                     value("--max-user-turns")?

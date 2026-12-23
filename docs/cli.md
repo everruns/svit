@@ -93,6 +93,14 @@ The MCP client has the same authority over the instance as a person running
 `svit` commands: anyone who can write to the watched files can change the
 agent's scripts and instructions.
 
+`--inspect <port>` also serves a read-only page at `http://127.0.0.1:<port>/`:
+the memory tree, the selected value, and the journal as it grows. It answers
+`GET` only, listens on loopback only, and refuses a request whose `Host` is
+not `127.0.0.1:<port>` or `localhost:<port>`, so another web page cannot read
+it by pointing its own name at your machine. Its JSON endpoints are
+`/api/ls?path=`, `/api/read?path=`, and `/api/log?after=&limit=`, the same
+answers as the MCP tools. Any program on the same machine can still read it.
+
 ## Simulations
 
 `svit sim` tries an agent idea end to end without writing Rust. A scenario
