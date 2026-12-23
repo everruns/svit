@@ -17,7 +17,8 @@ use std::time::Duration;
 use serde_json::{Value as Json, json};
 use svit::{
     DurableProcess, Error, JOURNAL_PAGE, JournalEntry, JournalRecord, Message, MessageRole, Mount,
-    Ports, Process, Reasoner, ReqwestHttpTransport, Svit, TursoProcessStore, Value,
+    Ports, Process, Reasoner, Recorder, Recording, Replay, ReqwestHttpTransport, Svit,
+    TursoProcessStore, Value,
 };
 
 /// Default model for `send` when `--model` is not given.
@@ -34,6 +35,8 @@ commands:
       [--model <id>] [--grant http|llm|spawn]... [--instructions <text>]
       [--mount <name>=<path>] [--mount-rw <name>=<path>]
       [--max-iterations <n>] [--timeout <seconds>]
+      [--record <file>]    save model and HTTP responses for offline replay
+      [--replay <file>]    answer from a recording; no network or API key
   log                  print journal entries in order [--after <pos>] [--limit <n>]
   ls [path]            list child names (default /)
   read <path>          print one committed value
@@ -99,6 +102,8 @@ struct Options {
     timeout: Option<u64>,
     after: Option<u64>,
     limit: Option<usize>,
+    record: Option<PathBuf>,
+    replay: Option<PathBuf>,
     positional: Vec<String>,
 }
 
@@ -183,6 +188,8 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             "--model" => options.model = Some(value("--model")?),
             "--grant" => options.grants.push(value("--grant")?),
             "--instructions" => options.instructions = Some(value("--instructions")?),
+            "--record" => options.record = Some(PathBuf::from(value("--record")?)),
+            "--replay" => options.replay = Some(PathBuf::from(value("--replay")?)),
             "--mount" | "--mount-rw" => {
                 let spec = value(&arg)?;
                 let (name, path) = spec
@@ -366,13 +373,9 @@ async fn send(
     host: &Host,
     out: &mut dyn std::io::Write,
 ) -> Result<(), String> {
-    let factory = host
-        .reasoner
-        .as_ref()
-        .ok_or("this host has no model configured")?;
-    let model = options.model.as_deref().unwrap_or(DEFAULT_MODEL);
-    let reasoner = factory(model)?;
-    let ports = grants(&options.grants, &reasoner)?;
+    let world = World::new(options, host)?;
+    let reasoner = world.reasoner()?;
+    let ports = grants(&options.grants, &reasoner, &world)?;
     let process = open(home, instance, options, true).await?;
     let pending = match process.read("/inbox").map_err(text)? {
         Some(Value::Array(items)) => items.len(),
@@ -442,6 +445,7 @@ async fn send(
     }
     drop(inbox);
     let stopped = svit.block().await;
+    let failure = failure.or(world.finish(out)?.err());
     if let Some(error) = failure {
         emit(out, json!({"type": "failed", "error": error}))?;
         return Err(error);
@@ -501,12 +505,90 @@ fn emit_entry(out: &mut dyn std::io::Write, entry: &JournalEntry) -> Result<(), 
     emit(out, line)
 }
 
+/// Where a turn's model and HTTP responses come from.
+enum World {
+    Live(Reasoner),
+    Record(Reasoner, Recorder, PathBuf),
+    Replay(Replay),
+}
+
+impl World {
+    fn new(options: &Options, host: &Host) -> Result<Self, String> {
+        let live = || -> Result<Reasoner, String> {
+            let factory = host
+                .reasoner
+                .as_ref()
+                .ok_or("this host has no model configured")?;
+            factory(options.model.as_deref().unwrap_or(DEFAULT_MODEL))
+        };
+        match (&options.record, &options.replay) {
+            (Some(_), Some(_)) => Err("--record and --replay cannot be combined".into()),
+            (Some(path), None) => Ok(Self::Record(live()?, Recorder::new(), path.clone())),
+            (None, Some(path)) => {
+                let json = std::fs::read_to_string(path)
+                    .map_err(|error| format!("cannot read recording: {error}"))?;
+                Ok(Self::Replay(Replay::new(
+                    Recording::from_json(&json).map_err(text)?,
+                )))
+            }
+            (None, None) => Ok(Self::Live(live()?)),
+        }
+    }
+
+    fn reasoner(&self) -> Result<Reasoner, String> {
+        match self {
+            Self::Live(reasoner) => Ok(reasoner.clone()),
+            Self::Record(reasoner, recorder, _) => Ok(recorder.reasoner(reasoner.clone())),
+            Self::Replay(replay) => replay.reasoner().map_err(text),
+        }
+    }
+
+    fn http(&self, ports: Ports) -> Result<Ports, String> {
+        let live = || ReqwestHttpTransport::new().map_err(text);
+        Ok(match self {
+            Self::Live(_) => ports.http_unrestricted(live()?),
+            Self::Record(_, recorder, _) => ports.http_unrestricted(recorder.http(live()?)),
+            Self::Replay(replay) => ports.http_unrestricted(replay.http()),
+        })
+    }
+
+    /// Saves a recording or checks a replay once the run ended.
+    fn finish(&self, out: &mut dyn std::io::Write) -> Result<Result<(), String>, String> {
+        match self {
+            Self::Live(_) => Ok(Ok(())),
+            Self::Record(_, recorder, path) => {
+                let recording = recorder.recording();
+                std::fs::write(path, recording.to_json())
+                    .map_err(|error| format!("cannot write recording: {error}"))?;
+                let (model, http) = recording.len();
+                emit(
+                    out,
+                    json!({"type": "recorded", "model_calls": model, "http_calls": http}),
+                )?;
+                Ok(Ok(()))
+            }
+            Self::Replay(replay) => {
+                let result = replay.finish();
+                emit(
+                    out,
+                    json!({
+                        "type": "replayed",
+                        "matched": result.is_ok(),
+                        "error": result.as_ref().err().map(ToString::to_string),
+                    }),
+                )?;
+                Ok(result.map_err(text))
+            }
+        }
+    }
+}
+
 /// Builds the explicit port grants. Svit grants nothing by default.
-fn grants(names: &[String], reasoner: &Reasoner) -> Result<Ports, String> {
+fn grants(names: &[String], reasoner: &Reasoner, world: &World) -> Result<Ports, String> {
     let mut ports = Ports::new();
     for name in names {
         ports = match name.as_str() {
-            "http" => ports.http_unrestricted(ReqwestHttpTransport::new().map_err(text)?),
+            "http" => world.http(ports)?,
             "llm" => ports.llm(reasoner.clone()),
             "spawn" => ports.spawn(reasoner.clone()),
             other => {

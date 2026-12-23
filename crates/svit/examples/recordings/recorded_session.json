@@ -1,0 +1,34 @@
+{
+  "format": 1,
+  "model": [
+    {
+      "provider": "openai",
+      "model": "gpt-6.1-terra",
+      "request": "d3e4c157c4fbaa9b6c583b2796dbb7ed0eeabd751bcd02fe1f57075e5368b26f",
+      "text": "",
+      "tool_calls": [
+        {
+          "id": "call_0b65c117595547a49bed08afd3e29359",
+          "name": "write",
+          "arguments": {
+            "path": "/memory/release/color",
+            "value": "blue"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 3,
+      "completion_tokens": 25
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-6.1-terra",
+      "request": "ede87f95f54ed89565077a1c0d99f5b7453a10d3757782f6e2c7cf3b563aa4c4",
+      "text": "Confirmed: the release color is blue.",
+      "finish_reason": "stop",
+      "prompt_tokens": 3,
+      "completion_tokens": 12
+    }
+  ],
+  "http": []
+}

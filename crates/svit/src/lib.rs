@@ -45,6 +45,7 @@ mod ports;
 mod process;
 mod reasoner;
 mod reasoning;
+mod recording;
 mod stdlib;
 mod thread_history;
 mod tools;
@@ -80,6 +81,10 @@ pub use process::{
 };
 pub use reasoner::Reasoner;
 pub use reasoning::{Inbox, Svit, SvitBuilder, SvitError, SvitResult, SvitResumeBuilder};
+pub use recording::{
+    MAX_RECORDING_BYTES, RECORDING_FORMAT, Recorder, Recording, RecordingError,
+    RecordingHttpTransport, Replay, ReplayHttpTransport,
+};
 #[doc(hidden)]
 pub mod __private {
     pub use svit_macros::{compile_svit_script, validate_svit_script, validate_svit_script_file};

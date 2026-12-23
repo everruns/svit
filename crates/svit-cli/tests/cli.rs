@@ -144,3 +144,78 @@ async fn failures_are_errors_not_silent_output() {
         .unwrap_err();
     assert!(bad_instance.contains("instance ID"), "{bad_instance}");
 }
+
+#[tokio::test]
+async fn a_recorded_send_replays_on_a_fresh_instance_without_a_model() {
+    let home = tempfile::tempdir().unwrap();
+    let recording = home.path().join("turn.json");
+    let recording = recording.to_str().unwrap();
+    let live = host(
+        home.path(),
+        vec![
+            tool_call("write", json!({"path": "/memory/color", "value": "blue"})),
+            SimTurn::Assistant("stored blue".into()),
+        ],
+    );
+    let output = lines(
+        &live,
+        &[
+            "--instance",
+            "live",
+            "send",
+            "remember blue",
+            "--record",
+            recording,
+        ],
+    )
+    .await
+    .unwrap();
+    let recorded = output
+        .iter()
+        .find(|line| line["type"] == "recorded")
+        .unwrap();
+    assert_eq!(recorded["model_calls"], 2);
+
+    // No reasoner factory: the replay needs no model, key, or network.
+    let offline = Host::new(home.path());
+    let output = lines(
+        &offline,
+        &[
+            "--instance",
+            "again",
+            "send",
+            "remember blue",
+            "--replay",
+            recording,
+        ],
+    )
+    .await
+    .unwrap();
+    let replayed = output
+        .iter()
+        .find(|line| line["type"] == "replayed")
+        .unwrap();
+    assert_eq!(replayed["matched"], true);
+    let reply = output.iter().find(|line| line["type"] == "reply").unwrap();
+    assert_eq!(reply["text"], "stored blue");
+    let color = lines(&offline, &["--instance", "again", "read", "/memory/color"])
+        .await
+        .unwrap();
+    assert_eq!(color[0]["value"], "blue");
+
+    // A different message is not in the recording, so the replay fails.
+    let error = lines(
+        &offline,
+        &[
+            "--instance",
+            "other",
+            "send",
+            "remember red",
+            "--replay",
+            recording,
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("unrecorded model request"), "{error}");
+}

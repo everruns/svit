@@ -92,6 +92,9 @@ jobs:
       - name: Run thread retention
         run: cargo run --locked -p svit --example thread_retention
 
+      - name: Replay a recorded real-model session
+        run: cargo run --locked -p svit --example recorded_session
+
   audit:
     name: Dependency audit
     runs-on: ubuntu-latest

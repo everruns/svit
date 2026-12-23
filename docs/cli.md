@@ -46,6 +46,27 @@ the mount fail closed.
 instructions, `--max-iterations` caps one turn, and `--timeout` bounds the wait
 in seconds.
 
+## Record and replay
+
+`send --record <file>` saves every model response and HTTP port response of
+the turn. `send --replay <file>` answers the same turn from that file with no
+model, API key, or network, so a real-model session can run again offline:
+
+```console
+svit -i live send "Remember that the release color is blue." --record turn.json
+svit -i again send "Remember that the release color is blue." --replay turn.json
+```
+
+A replay must start from the same process state and send the same message. A
+model request whose conversation is not in the recording, or an HTTP request
+with another method, URL, or body, fails the turn instead of guessing. The
+`replayed` line reports whether every recorded response was used.
+
+A recording identifies requests by digest and never stores request headers or
+provider credentials. It does store responses in full, so treat it like any
+other transcript of the session. The Rust API is `svit::Recorder` and
+`svit::Replay`.
+
 ## Interrupted turns
 
 A message committed by a `send` that was interrupted stays in the inbox. The

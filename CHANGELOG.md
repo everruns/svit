@@ -35,6 +35,11 @@ All notable changes to Svit will be documented here.
 
 ### Added
 
+- Add `svit::Recorder` and `svit::Replay` to record a run's model and HTTP
+  responses and replay them offline, and `svit send --record/--replay`. A
+  request missing from the recording fails the run; request headers and
+  credentials are never stored. CI replays a recorded real-model session.
+
 - Add `Journal::next_reply` (the final agent message of the next answered
   turn) and `Journal::ready` (entries already recorded, without waiting).
 
