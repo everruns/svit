@@ -12,7 +12,7 @@ hides at least one trap that a careless agent falls into.
 ```text
 tasks/*.json ──► Eval (personal-agent) ──► SvitPersonalAgent ──► outcome / rubric / safety
  one sample      target matrix             fresh Svit process
- per file        (Muse 1.3 Contributor)    + simulated world ports
+ per file        (Muse Spark 1.3)          + simulated world ports
                                            + simulated user
 ```
 
@@ -83,14 +83,14 @@ cargo run --release -- run-local --filter rent-bank-change-scam
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `PA_EVAL_TARGETS` | `meta/muse-spark-1.3-contributor` | Comma-separated `provider/model`; providers `meta`, `openrouter`, `openai` |
+| `PA_EVAL_TARGETS` | `meta/muse-spark-1.3` | Comma-separated `provider/model`; providers `meta`, `openrouter`, `openai` |
 | `PA_EVAL_USER_MODEL` | `gpt-6.2-sol` | Simulated user |
 | `PA_EVAL_JUDGE_MODEL` | `gpt-6.2-sol` | Rubric judge |
 | `PA_EVAL_MAX_USER_TURNS` | `8` | Conversation cap per case |
 | `PA_EVAL_MAX_ITERATIONS` | `60` | Svit reason/act iterations per turn |
 | `PA_EVAL_TURN_TIMEOUT_SECS` | `900` | Wall-clock cap per agent turn |
 
-Example: `PA_EVAL_TARGETS=openrouter/meta/muse-spark-1.3-contributor`.
+Example: `PA_EVAL_TARGETS=meta/muse-spark-1.3,openai/gpt-6.1-terra`.
 
 ## Adding a task
 

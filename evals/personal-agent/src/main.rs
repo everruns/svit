@@ -17,7 +17,7 @@
 //!
 //! Targets come from `PA_EVAL_TARGETS` (comma-separated `provider/model`,
 //! providers `meta`, `openrouter`, `openai`); the default is Muse Spark 1.3
-//! Contributor on the Meta Model API.
+//! on the Meta Model API.
 
 mod human;
 mod llm;
@@ -37,7 +37,7 @@ use serde_json::{Value as Json, json};
 use crate::scorers::{Outcome, Rubric, Safety};
 use crate::subject::SvitPersonalAgent;
 
-const DEFAULT_TARGET: &str = "meta/muse-spark-1.3-contributor";
+const DEFAULT_TARGET: &str = "meta/muse-spark-1.3";
 const TASKS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tasks");
 
 fn targets() -> Vec<Target> {

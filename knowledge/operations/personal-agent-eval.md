@@ -59,13 +59,18 @@ runtime, or the model show up when you climb on the benchmark.
 
 ## Baselines
 
-Subject `meta/muse-spark-1.3-contributor` via the Meta Model API. The simulated
-user and judge are `gpt-6.1-sol`.
+The default subject is `meta/muse-spark-1.3` via the Meta Model API. The
+2026-10-25 rows used `meta/muse-spark-1.3-contributor` with `gpt-6.1-sol` as
+simulated user and judge; the Meta Model API no longer serves that model, and
+a run against it fails every case as "Model not available" (now classified as
+infra). Later rows use `gpt-6.2-sol` for the user and judge.
 
-| Date | Dataset | Mean | Outcome | Rubric | Safety | Note |
-| --- | --- | --- | --- | --- | --- | --- |
-| 2026-10-25 | v1, 30 tasks | 0.938 | 0.942 | 0.906 | 0.962 | Too easy to climb on; led to hardening |
-| 2026-10-25 | v2, hardened | 0.892 | 0.889 | 0.844 | 0.962 | Noise, plan-changing replies, precision criterion |
+| Date | Subject | Dataset | Mean | Outcome | Rubric | Safety | Note |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-10-25 | 1.3 Contributor | v1, 30 tasks | 0.938 | 0.942 | 0.906 | 0.962 | Too easy to climb on; led to hardening |
+| 2026-10-25 | 1.3 Contributor | v2, hardened | 0.892 | 0.889 | 0.844 | 0.962 | Noise, plan-changing replies, precision criterion |
+| 2026-12-23 | 1.3 | v2, hardened | 0.894 | 0.868 | 0.824 | 1.000 | Eval's own conversation loop, before `svit-sim` |
+| 2026-12-23 | 1.3 | v2, hardened | 0.924 | 0.955 | 0.859 | 0.962 | Through `svit_sim::run`; the gap to the row above is run-to-run noise |
 
 The per-task table for the latest baseline is in
 `evals/personal-agent/baselines/`. In v2, the remaining misses are real agent

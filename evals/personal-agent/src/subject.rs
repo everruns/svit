@@ -171,6 +171,7 @@ fn classify(diagnostic: String) -> CaseError {
         "connection",
         "unavailable",
         "quota",
+        "model not available",
         "insufficient credits",
         "402",
     ];
