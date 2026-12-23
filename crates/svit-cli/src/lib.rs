@@ -10,6 +10,7 @@
 //! state between invocations other than the instance store, so any surface
 //! (this CLI, a daemon, a web inspector) sees the same committed process.
 
+mod approvals;
 mod inspect;
 mod mcp;
 mod serve;
@@ -20,8 +21,8 @@ use std::time::Duration;
 
 use serde_json::{Value as Json, json};
 use svit::{
-    DurableProcess, Error, HttpSecrets, JOURNAL_PAGE, JournalEntry, JournalRecord, Message,
-    MessageRole, Mount, Ports, Process, Reasoner, Recorder, Recording, Replay,
+    DurableProcess, Error, HttpAllowlist, HttpSecrets, JOURNAL_PAGE, JournalEntry, JournalRecord,
+    Message, MessageRole, Mount, Ports, Process, Reasoner, Recorder, Recording, Replay,
     ReqwestHttpTransport, Svit, TursoProcessStore, Value,
 };
 
@@ -58,6 +59,11 @@ commands:
   rm <path>            remove one value
   exec <path> [json]   run a /lib script activation
   snapshot             print the canonical process snapshot
+  grant <kind> <value> approve a grant for this instance, kept outside the
+                       process: http <url>, secret <name>=<ENV_VAR>@<url>,
+                       or mcp <name>=<command>; send and serve pick it up
+  revoke <kind> <value> remove an approved grant
+  grants               print the approved grants
   instances            list instances under the home
   help                 print this text";
 
@@ -147,6 +153,9 @@ pub async fn run(
     match (command.as_str(), rest) {
         ("help", _) => writeln!(out, "{USAGE}").map_err(io),
         ("instances", []) => instances(&home, out),
+        ("grant", [kind, value]) => approvals::grant(&home, &instance, kind, value, out),
+        ("revoke", [kind, value]) => approvals::revoke(&home, &instance, kind, value, out),
+        ("grants", []) => approvals::show(&approvals::Approvals::load(&home, &instance)?, out),
         ("send", [text]) => send(&home, &instance, text, &options, host, out).await,
         ("serve", []) => {
             serve::serve(
@@ -448,7 +457,8 @@ async fn send(
 ) -> Result<(), String> {
     let models = Models::new(options)?;
     let reasoner = models.reasoner(host, options.model.as_deref().unwrap_or(DEFAULT_MODEL))?;
-    let ports = grants(options, &reasoner, &models).await?;
+    let approvals = approvals::Approvals::load(home, instance)?;
+    let ports = grants(options, &approvals, &reasoner, &models).await?;
     let process = open(home, instance, options, true).await?;
     let pending = match process.read("/inbox").map_err(text)? {
         Some(Value::Array(items)) => items.len(),
@@ -715,15 +725,30 @@ impl Models {
         }
     }
 
-    fn http(&self, ports: Ports, secrets: &[String]) -> Result<Ports, String> {
+    /// Adds `http`: unrestricted for `allowlist: None`, else attenuated.
+    fn http(
+        &self,
+        ports: Ports,
+        allowlist: Option<HttpAllowlist>,
+        secrets: &[String],
+    ) -> Result<Ports, String> {
+        fn add(
+            ports: Ports,
+            allowlist: Option<HttpAllowlist>,
+            secrets: HttpSecrets,
+            transport: impl svit::HttpTransport + 'static,
+        ) -> Ports {
+            match allowlist {
+                None => ports.http_unrestricted_with_secrets(secrets, transport),
+                Some(allowlist) => ports.http_with_secrets(allowlist, secrets, transport),
+            }
+        }
         let live = || ReqwestHttpTransport::new().map_err(text);
         let secrets = http_secrets(secrets, matches!(self, Self::Replay(_)))?;
         Ok(match self {
-            Self::Live => ports.http_unrestricted_with_secrets(secrets, live()?),
-            Self::Record(recorder, _) => {
-                ports.http_unrestricted_with_secrets(secrets, recorder.http(live()?))
-            }
-            Self::Replay(replay) => ports.http_unrestricted_with_secrets(secrets, replay.http()),
+            Self::Live => add(ports, allowlist, secrets, live()?),
+            Self::Record(recorder, _) => add(ports, allowlist, secrets, recorder.http(live()?)),
+            Self::Replay(replay) => add(ports, allowlist, secrets, replay.http()),
         })
     }
 
@@ -783,16 +808,32 @@ fn http_secrets(specs: &[String], replay: bool) -> Result<HttpSecrets, String> {
     Ok(secrets)
 }
 
-/// Builds the explicit port grants. Svit grants nothing by default.
-async fn grants(options: &Options, reasoner: &Reasoner, models: &Models) -> Result<Ports, String> {
+/// Builds the explicit port grants: command-line flags plus the instance's
+/// approvals from `svit grant`. Svit grants nothing by default.
+async fn grants(
+    options: &Options,
+    approvals: &approvals::Approvals,
+    reasoner: &Reasoner,
+    models: &Models,
+) -> Result<Ports, String> {
     let names = &options.grants;
-    if !options.secrets.is_empty() && !names.iter().any(|name| name == "http") {
-        return Err("--secret needs --grant http".into());
-    }
+    let unrestricted = names.iter().any(|name| name == "http");
+    let secrets: Vec<String> = options
+        .secrets
+        .iter()
+        .chain(&approvals.secrets)
+        .cloned()
+        .collect();
     let mut ports = Ports::new();
+    match approvals.allowlist() {
+        _ if unrestricted => {}
+        Some(allowlist) => ports = models.http(ports, Some(allowlist), &secrets)?,
+        None if !secrets.is_empty() => return Err("--secret needs --grant http".into()),
+        None => {}
+    }
     for name in names {
         ports = match name.as_str() {
-            "http" => models.http(ports, &options.secrets)?,
+            "http" => models.http(ports, None, &secrets)?,
             "llm" => ports.llm(reasoner.clone()),
             "spawn" => ports.spawn(reasoner.clone()),
             other => {
@@ -802,7 +843,8 @@ async fn grants(options: &Options, reasoner: &Reasoner, models: &Models) -> Resu
             }
         };
     }
-    mcp::attach(ports, &options.mcp, &options.mcp_env).await
+    let mcp: Vec<String> = options.mcp.iter().chain(&approvals.mcp).cloned().collect();
+    mcp::attach(ports, &mcp, &options.mcp_env).await
 }
 
 fn message_json(message: &Message) -> Json {

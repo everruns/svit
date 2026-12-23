@@ -83,6 +83,27 @@ svit send --grant http --secret github=GITHUB_TOKEN@https://api.github.com/ \
 The value is read from the environment so it stays out of arguments and shell
 history. Under `--replay` an unset variable is allowed, since nothing is sent.
 
+## Approving grants
+
+Flags grant authority for one invocation. `svit grant` approves it for the
+instance until revoked, so an agent that needs a new API can ask and a person
+can say yes without restarting anything:
+
+```bash
+svit grant http https://api.github.com/
+svit grant secret github=GITHUB_TOKEN@https://api.github.com/
+svit grant mcp files=my-mcp-server
+svit grants                      # print what is approved
+svit revoke http https://api.github.com/
+```
+
+Approvals are stored in `grants.json` beside the instance database, outside
+the process, so no script, model, or snapshot can add one. Approved HTTP roots
+(and each approved secret's scope) give scripts an allowlisted `http` port;
+`--grant http` still grants unrestricted HTTP. Secrets keep only the variable
+name; the value is read from the environment at each start. A running
+`svit serve` restarts with the new grants within a second of a change.
+
 ## MCP servers as ports
 
 `--mcp <name>=<command> [args]` starts a stdio MCP server and adds each tool it

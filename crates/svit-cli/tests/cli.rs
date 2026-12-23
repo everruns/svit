@@ -392,3 +392,95 @@ async fn an_mcp_server_attached_with_mcp_becomes_ports_tm_cap_010() {
             .starts_with("cannot start MCP server peer")
     );
 }
+
+#[tokio::test]
+async fn approved_grants_attenuate_http_and_live_outside_the_process_tm_cap_011() {
+    let home = tempfile::tempdir().unwrap();
+    let request = |url: &str| {
+        tool_call(
+            "exec",
+            json!({
+                "source": "(define (main input) (port-call \"http\" input))",
+                "input": {"method": "GET", "url": url}
+            }),
+        )
+    };
+    let scripted = host(
+        home.path(),
+        vec![
+            tool_call("read", json!({"path": "/ports/http"})),
+            // Approved, but nothing listens there.
+            request("http://127.0.0.1:1/approved"),
+            request("http://127.0.0.1:1/elsewhere"),
+            SimTurn::Assistant("done".into()),
+        ],
+    );
+
+    // Without approval there is no http port at all.
+    let empty = host(
+        home.path(),
+        vec![
+            tool_call("read", json!({"path": "/ports"})),
+            SimTurn::Assistant("none".into()),
+        ],
+    );
+    let output = lines(&empty, &["send", "ports?"]).await.unwrap();
+    assert!(!serde_json::to_string(&output).unwrap().contains("\"http\""));
+
+    let approved = lines(&scripted, &["grant", "http", "http://127.0.0.1:1/approved"])
+        .await
+        .unwrap();
+    assert_eq!(approved[0]["http"], json!(["http://127.0.0.1:1/approved"]));
+    lines(
+        &scripted,
+        &["grant", "secret", "path=PATH@http://127.0.0.1:1/approved"],
+    )
+    .await
+    .unwrap();
+    assert!(home.path().join("instances/default/grants.json").is_file());
+
+    let output = lines(&scripted, &["send", "try both"]).await.unwrap();
+    let text = serde_json::to_string(&output).unwrap();
+    assert!(text.contains("Secret `path` is usable only under http://127.0.0.1:1/approved"));
+    assert!(text.contains("request failed"), "{text}");
+    assert!(text.contains("HTTP URL is not allowed"), "{text}");
+
+    let listed = lines(&scripted, &["grants"]).await.unwrap();
+    assert_eq!(
+        listed[0]["secrets"],
+        json!(["path=PATH@http://127.0.0.1:1/approved"])
+    );
+    let revoked = lines(
+        &scripted,
+        &["revoke", "http", "http://127.0.0.1:1/approved"],
+    )
+    .await
+    .unwrap();
+    assert_eq!(revoked[0]["http"], json!([]));
+
+    for (args, error) in [
+        (vec!["grant", "file", "/etc"], "unknown grant kind file"),
+        (
+            vec!["grant", "http", "ftp://host/"],
+            "invalid URL ftp://host/",
+        ),
+        (
+            vec!["grant", "secret", "Bad=X@https://a.test/"],
+            "invalid secret name",
+        ),
+        (
+            vec!["revoke", "http", "https://never.test/"],
+            "no http grant",
+        ),
+        (
+            vec!["-i", "../escape", "grant", "http", "https://a.test/"],
+            "instance ID",
+        ),
+    ] {
+        let result = lines(&scripted, &args).await.unwrap_err();
+        assert!(
+            result.starts_with(error) || result.contains(error),
+            "{result}"
+        );
+    }
+}

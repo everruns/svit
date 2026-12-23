@@ -284,3 +284,59 @@ fn the_svit_binary_answers_mcp_on_stdout() {
     assert_eq!(response["id"], 1);
     assert_eq!(response["result"], json!({}));
 }
+
+#[tokio::test]
+async fn a_running_serve_picks_up_an_approved_grant_tm_cap_011() {
+    let home = tempfile::tempdir().unwrap();
+    let host = Host::new(home.path()).with_reasoner(|_model| {
+        Ok(Reasoner::new(
+            LLMSIM_MODEL_ID,
+            llm_sim_provider(LlmSimConfig::scripted(Vec::new())),
+        ))
+    });
+    let (client_writer, server_reader) = tokio::io::duplex(1 << 16);
+    let (server_writer, client_reader) = tokio::io::duplex(1 << 16);
+    let serving = host.clone();
+    let server = tokio::spawn(async move {
+        serve(
+            Vec::new(),
+            &serving,
+            BufReader::new(server_reader),
+            server_writer,
+        )
+        .await
+    });
+    let mut client = Client {
+        writer: client_writer,
+        lines: BufReader::new(client_reader).lines(),
+        next_id: 0,
+    };
+    client.request("initialize", json!({})).await;
+    let ports = client.call("ls", json!({"path": "/ports"})).await;
+    assert_eq!(ports["entries"], json!([]));
+
+    let mut out = Vec::new();
+    svit_cli::run(
+        vec![
+            "grant".into(),
+            "http".into(),
+            "https://api.github.com/".into(),
+        ],
+        &host,
+        &mut out,
+    )
+    .await
+    .unwrap();
+
+    let elapsed = client
+        .until("ls", json!({"path": "/ports"}), |ports| {
+            ports["entries"] == json!(["http"])
+        })
+        .await;
+    assert!(elapsed < RELOAD_BUDGET, "grant took {elapsed:?}");
+    let http = client.call("read", json!({"path": "/ports/http"})).await;
+    assert!(http["value"]["description"].is_string());
+
+    drop(client);
+    server.await.unwrap().unwrap();
+}

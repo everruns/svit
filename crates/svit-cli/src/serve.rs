@@ -44,6 +44,8 @@ struct Server<'a> {
     running: Option<Running>,
     instructions: Option<(PathBuf, Option<SystemTime>)>,
     lib: Option<(PathBuf, BTreeMap<String, SystemTime>)>,
+    /// Last seen modification time of the instance's `grants.json`.
+    approvals: Option<SystemTime>,
 }
 
 /// Serves MCP JSON-RPC, one message per line, until `reader` ends.
@@ -64,6 +66,7 @@ pub(crate) async fn serve(
         running: None,
         instructions: options.watch_instructions.clone().map(|path| (path, None)),
         lib: options.watch_lib.clone().map(|dir| (dir, BTreeMap::new())),
+        approvals: None,
     };
     server.reload().await?;
     let mut lines = reader.lines();
@@ -122,6 +125,14 @@ impl Server<'_> {
                 restart = true;
             }
         }
+        // A grant approved with `svit grant` applies from the next request.
+        let approvals = std::fs::metadata(crate::approvals::path(self.home, self.instance)?)
+            .and_then(|meta| meta.modified())
+            .ok();
+        if approvals != self.approvals {
+            self.approvals = approvals;
+            restart = true;
+        }
         if restart {
             self.stop().await?;
             self.start().await?;
@@ -177,7 +188,13 @@ impl Server<'_> {
         };
         let model = self.options.model.as_deref().unwrap_or(DEFAULT_MODEL);
         let reasoner = self.models.reasoner(self.host, model)?;
-        let ports = grants(self.options, &reasoner, &self.models).await?;
+        let ports = grants(
+            self.options,
+            &crate::approvals::Approvals::load(self.home, self.instance)?,
+            &reasoner,
+            &self.models,
+        )
+        .await?;
         let process = open(self.home, self.instance, self.options, true).await?;
         let pending = match process.read("/inbox").map_err(text)? {
             Some(Value::Array(items)) => items.len(),

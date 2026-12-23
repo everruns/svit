@@ -40,6 +40,9 @@ All notable changes to Svit will be documented here.
   the header value `{"secret": "<name>"}` without reading it, only inside the
   secret's URL scope, and copies in responses come back redacted. `svit` takes
   `--secret <name>=<ENV_VAR>@<url>`.
+- Add `svit grant`, `svit revoke`, and `svit grants`: a person approves HTTP
+  roots, secrets, and MCP servers for an instance, stored outside the process;
+  `send` and a running `serve` pick them up.
 - Add `svit --mcp <name>=<command>`: a stdio MCP server's tools become ports
   named `<name>.<tool>`. The server starts with a minimal environment;
   `--mcp-env <VAR>` passes more.
