@@ -11,6 +11,12 @@
   version Everruns locks, because 3.1.1 is within the seven-day release hold.
 * **Run and simulate**: Recorded the decision in [Running and Simulating Svit](research/run-and-simulate.md): one journal cursor, recorded observations for replay and simulation, a Process/Driver/World split, and agent-first surfaces instead of a TUI-first host.
 * **CLI**: Added `svit-cli` (binary `svit`), a headless JSON-lines client over the public API for sending turns and reading, writing, and executing process state. Lampa receives no new features.
+* **Dependency audit**: serde_json 1.0.157 and url 2.5.9 (with
+  form_urlencoded 1.2.3) fix RUSTSEC-2026-0649, -0650, -0659 (untrusted JSON
+  stack overflow, RawValue validation, non-UTF-8 errors) and RUSTSEC-2026-0592
+  (nested `blob:` URL stack overflow). These advisories were published after
+  the previous push to `main`. Both releases are older than seven days and
+  match the Everruns lock. No advisory exception was added.
 
 ## 2026-11-20
 

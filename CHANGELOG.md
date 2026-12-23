@@ -6,6 +6,8 @@ All notable changes to Svit will be documented here.
 
 ### Security
 
+- Update serde_json to 1.0.157 and url to 2.5.9 for the JSON parsing and
+  nested `blob:` URL stack-overflow advisories.
 - Refresh the documentation site's npm dependencies (Astro 7.4, Wrangler 4.162,
   Mermaid 12, Tailwind 4.3.5, TypeScript 6) to clear the open undici, Vite,
   launch-editor, Astro, DOMPurify, zod and fast-uri advisories; `pnpm audit`
