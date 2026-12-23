@@ -256,7 +256,9 @@ cargo run --locked -p svit-cli -- read /memory
 
 Instances live under `.svit/` in the current directory. Ports are granted only
 with `--grant http|llm|spawn`. `send --record` and `--replay` rerun a
-real-model turn offline, and `svit sim` plays a simulated user against a
+real-model turn offline, `svit serve` keeps an instance running as an MCP
+server that hot-reloads `/lib` scripts and instructions from disk, and
+`svit sim` plays a simulated user against a
 simulated world from one JSON file and grades the result. See the
 [command line guide](docs/cli.md).
 

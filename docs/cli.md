@@ -24,6 +24,7 @@ it.
 | Command | Output |
 | --- | --- |
 | `send <text>` | Commits a user message, runs the turn, and streams its journal entries as `commit` and `event` lines, then a `reply` line. Exits non-zero with a `failed` line if the turn fails. |
+| `serve` | Keeps the instance running and serves it as an MCP server on stdio; see below. |
 | `sim <scenario.json>` | Runs a simulated user against a simulated world on a fresh process; prints the conversation, world calls, and a graded `result`. |
 | `log [--after <pos>] [--limit <n>]` | Journal entries in order: commits with their paths, events with their type and any message. |
 | `ls [path]` | Child names under a path, default `/`. |
@@ -67,6 +68,30 @@ A recording identifies requests by digest and never stores request headers or
 provider credentials. It does store responses in full, so treat it like any
 other transcript of the session. The Rust API is `svit::Recorder` and
 `svit::Replay`.
+
+## Serving to an agent
+
+`svit serve` keeps one instance running and speaks MCP (JSON-RPC, one message
+per line) on stdin and stdout, so a coding agent can drive a warm process
+instead of starting a command per step. Its tools are `send` (one turn; returns
+the reply and the turn's journal entries), `read`, `ls`, `write`, `exec`, and
+`log`. It takes the same flags as `send`, including `--grant`, `--mount`,
+`--record`, and `--replay`. Register it with an MCP client as a stdio server:
+
+```json
+{"command": "svit", "args": ["-i", "dev", "serve", "--watch-lib", "lib", "--watch-instructions", "instructions.md"]}
+```
+
+`--watch-lib <dir>` writes each changed `<dir>/<name>.lisp` to `/lib/<name>`,
+and `--watch-instructions <file>` restarts the process with the file's text as
+its instructions when it changes. Both are checked four times a second and
+only between requests, so an edit is in place for the next turn and never
+lands inside one. A script that does not compile is reported on stderr and
+the committed version stays.
+
+The MCP client has the same authority over the instance as a person running
+`svit` commands: anyone who can write to the watched files can change the
+agent's scripts and instructions.
 
 ## Simulations
 

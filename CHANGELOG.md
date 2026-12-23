@@ -35,6 +35,10 @@ All notable changes to Svit will be documented here.
 
 ### Added
 
+- Add `svit serve`: one running instance served as an MCP server on stdio
+  (`send`, `read`, `ls`, `write`, `exec`, `log`), with `--watch-lib` and
+  `--watch-instructions` hot reload between requests.
+
 - Add the `svit-sim` crate and `svit sim <scenario.json>`: a simulated user
   plays against a simulated JSON world on a fresh process, and checks grade
   the final world and call log. Recording and replay cover the user too. The

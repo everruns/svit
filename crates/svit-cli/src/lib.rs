@@ -10,6 +10,8 @@
 //! state between invocations other than the instance store, so any surface
 //! (this CLI, a daemon, a web inspector) sees the same committed process.
 
+mod serve;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,6 +42,8 @@ commands:
   sim <scenario.json>  run a simulated user against a simulated world, then grade
       [--model <id>] [--user-model <id>] [--max-user-turns <n>]
       [--record <file>] [--replay <file>]
+  serve                serve the instance as an MCP server on stdio
+      [--watch-instructions <file>] [--watch-lib <dir>] and send's flags
   log                  print journal entries in order [--after <pos>] [--limit <n>]
   ls [path]            list child names (default /)
   read <path>          print one committed value
@@ -107,6 +111,8 @@ struct Options {
     limit: Option<usize>,
     record: Option<PathBuf>,
     user_model: Option<String>,
+    watch_instructions: Option<PathBuf>,
+    watch_lib: Option<PathBuf>,
     max_user_turns: Option<usize>,
     replay: Option<PathBuf>,
     positional: Vec<String>,
@@ -132,6 +138,17 @@ pub async fn run(
         ("help", _) => writeln!(out, "{USAGE}").map_err(io),
         ("instances", []) => instances(&home, out),
         ("send", [text]) => send(&home, &instance, text, &options, host, out).await,
+        ("serve", []) => {
+            serve::serve(
+                &home,
+                &instance,
+                &options,
+                host,
+                tokio::io::BufReader::new(tokio::io::stdin()),
+                tokio::io::stdout(),
+            )
+            .await
+        }
         ("sim", [path]) => sim(Path::new(path), &options, host, out).await,
         ("log", []) => log(&home, &instance, &options, out).await,
         ("ls", []) => ls(&home, &instance, "/", out).await,
@@ -180,6 +197,24 @@ pub async fn run(
     }
 }
 
+/// Runs `svit serve` over the given streams instead of stdin and stdout.
+///
+/// `args` are the global and `serve` flags, without the command name.
+pub async fn serve(
+    args: Vec<String>,
+    host: &Host,
+    reader: impl tokio::io::AsyncBufRead + Unpin,
+    writer: impl tokio::io::AsyncWrite + Unpin,
+) -> Result<(), String> {
+    let options = parse(args)?;
+    let home = options.home.clone().unwrap_or_else(|| host.home.clone());
+    let instance = options
+        .instance
+        .clone()
+        .unwrap_or_else(|| DEFAULT_INSTANCE.to_owned());
+    serve::serve(&home, &instance, &options, host, reader, writer).await
+}
+
 fn parse(args: Vec<String>) -> Result<Options, String> {
     let mut options = Options::default();
     let mut args = args.into_iter();
@@ -195,6 +230,10 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             "--grant" => options.grants.push(value("--grant")?),
             "--instructions" => options.instructions = Some(value("--instructions")?),
             "--user-model" => options.user_model = Some(value("--user-model")?),
+            "--watch-instructions" => {
+                options.watch_instructions = Some(PathBuf::from(value("--watch-instructions")?));
+            }
+            "--watch-lib" => options.watch_lib = Some(PathBuf::from(value("--watch-lib")?)),
             "--max-user-turns" => {
                 options.max_user_turns = Some(
                     value("--max-user-turns")?
@@ -590,7 +629,12 @@ async fn log(
 /// Commits carry their version and touched paths. Events carry their
 /// canonical type and, when they hold a conversation message, its projection.
 fn emit_entry(out: &mut dyn std::io::Write, entry: &JournalEntry) -> Result<(), String> {
-    let line = match &entry.record {
+    emit(out, entry_json(entry))
+}
+
+/// One journal entry as a JSON line.
+fn entry_json(entry: &JournalEntry) -> Json {
+    match &entry.record {
         JournalRecord::Commit(change) => json!({
             "position": entry.position,
             "type": "commit",
@@ -609,8 +653,7 @@ fn emit_entry(out: &mut dyn std::io::Write, entry: &JournalEntry) -> Result<(), 
             line
         }
         _ => json!({"position": entry.position, "type": "reclaimed"}),
-    };
-    emit(out, line)
+    }
 }
 
 /// Where a run's model and HTTP responses come from.
