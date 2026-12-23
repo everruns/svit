@@ -1,0 +1,22 @@
+[package]
+name = "svit-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Headless command line for running and inspecting Svit processes"
+publish = false
+
+[[bin]]
+name = "svit"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+svit = { path = "../svit" }
+tokio.workspace = true
+
+[dev-dependencies]
+everruns-test-support.workspace = true
+tempfile.workspace = true

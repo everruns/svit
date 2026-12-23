@@ -26,6 +26,12 @@ All notable changes to Svit will be documented here.
 
 ### Added
 
+- Add the `svit` command line (`svit-cli`) for running and inspecting persisted
+  processes without a terminal UI. Every command prints JSON lines: `send`
+  streams a turn's commits, messages, and reply; `ls`, `read`, `stat`, `write`,
+  `rm`, `exec`, and `snapshot` work on committed state. Ports are granted only
+  with `--grant`.
+
 - Carry provider reasoning artifacts and file references across the message
   boundary. Everruns `ContentPart` gained `Reasoning` and `File`; Svit
   re-exports `ReasoningContentPart` and `ReasoningText`, stores each reasoning

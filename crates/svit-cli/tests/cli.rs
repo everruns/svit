@@ -1,0 +1,128 @@
+//! End-to-end CLI behavior against a scripted model and a temporary home.
+
+use everruns_test_support::{
+    LLMSIM_MODEL_ID, LlmSimConfig, SimToolCall, SimTurn, llm_sim_provider,
+};
+use serde_json::{Value as Json, json};
+use svit::Reasoner;
+use svit_cli::{Host, run};
+
+fn host(home: &std::path::Path, turns: Vec<SimTurn>) -> Host {
+    Host::new(home).with_reasoner(move |_model| {
+        Ok(Reasoner::new(
+            LLMSIM_MODEL_ID,
+            llm_sim_provider(LlmSimConfig::scripted(turns.clone())),
+        ))
+    })
+}
+
+fn tool_call(name: &str, arguments: Json) -> SimTurn {
+    SimTurn::ToolCalls(vec![SimToolCall {
+        name: name.into(),
+        arguments,
+        id: None,
+    }])
+}
+
+async fn lines(host: &Host, args: &[&str]) -> Result<Vec<Json>, String> {
+    let mut out = Vec::new();
+    run(
+        args.iter().map(|arg| arg.to_string()).collect(),
+        host,
+        &mut out,
+    )
+    .await?;
+    Ok(String::from_utf8(out)
+        .expect("utf-8 output")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every line is JSON"))
+        .collect())
+}
+
+#[tokio::test]
+async fn send_streams_a_turn_and_state_survives_the_invocation() {
+    let home = tempfile::tempdir().unwrap();
+    let first = host(
+        home.path(),
+        vec![
+            tool_call("write", json!({"path": "/memory/color", "value": "blue"})),
+            SimTurn::Assistant("stored blue".into()),
+        ],
+    );
+
+    let output = lines(&first, &["send", "remember blue"]).await.unwrap();
+    let reply = output.last().unwrap();
+    assert_eq!(reply["type"], "reply");
+    assert_eq!(reply["text"], "stored blue");
+    assert!(output.iter().any(|line| {
+        line["type"] == "commit"
+            && line["paths"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|path| path == "/memory/color")
+    }));
+
+    // A separate invocation reopens the same durable instance.
+    let read = lines(&first, &["read", "/memory/color"]).await.unwrap();
+    assert_eq!(read[0]["value"], "blue");
+
+    let second = host(home.path(), vec![SimTurn::Assistant("still here".into())]);
+    let output = lines(&second, &["send", "are you there?"]).await.unwrap();
+    assert_eq!(output.last().unwrap()["text"], "still here");
+
+    let instances = lines(&second, &["instances"]).await.unwrap();
+    assert_eq!(instances[0]["instances"], json!(["default"]));
+}
+
+#[tokio::test]
+async fn write_exec_and_inspect_without_a_model() {
+    let home = tempfile::tempdir().unwrap();
+    let host = Host::new(home.path());
+
+    let script = json!({
+        "source": "(define (main input) (* input 2))",
+        "documentation": "Doubles a number."
+    })
+    .to_string();
+    let written = lines(&host, &["-i", "lab", "write", "/lib/double", &script])
+        .await
+        .unwrap();
+    assert!(written[0]["version"].as_u64().unwrap() >= 1);
+
+    let activation = lines(&host, &["-i", "lab", "exec", "/lib/double", "21"])
+        .await
+        .unwrap();
+    assert_eq!(activation[0]["output"], 42);
+
+    let listing = lines(&host, &["-i", "lab", "ls", "/lib"]).await.unwrap();
+    assert_eq!(listing[0]["entries"], json!(["double"]));
+
+    let snapshot = lines(&host, &["-i", "lab", "snapshot"]).await.unwrap();
+    assert!(snapshot[0].is_object());
+}
+
+#[tokio::test]
+async fn failures_are_errors_not_silent_output() {
+    let home = tempfile::tempdir().unwrap();
+    let host = Host::new(home.path());
+
+    let missing = lines(&host, &["read", "/memory"]).await.unwrap_err();
+    assert!(missing.contains("does not exist"), "{missing}");
+
+    let no_model = lines(&host, &["send", "hi"]).await.unwrap_err();
+    assert!(no_model.contains("no model"), "{no_model}");
+
+    let bad_grant = lines(
+        &self::host(home.path(), vec![SimTurn::Assistant("x".into())]),
+        &["send", "--grant", "shell", "hi"],
+    )
+    .await
+    .unwrap_err();
+    assert!(bad_grant.contains("unknown grant"), "{bad_grant}");
+
+    let bad_instance = lines(&host, &["-i", "../escape", "read", "/"])
+        .await
+        .unwrap_err();
+    assert!(bad_instance.contains("instance ID"), "{bad_instance}");
+}

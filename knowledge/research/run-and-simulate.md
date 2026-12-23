@@ -1,0 +1,86 @@
+---
+type: Decision
+title: Running and Simulating Svit
+description: Plan to make Svit headless, journal-first, and simulation-native, with status per phase.
+tags:
+  - svit
+  - architecture
+  - simulation
+  - events
+---
+
+# Running and Simulating Svit
+
+## Status
+
+Accepted 2026-12-23. P0 implemented; P1 to P6 under implementation.
+
+## Problem
+
+The only interactive way to run Svit was the Lampa TUI. It was slow to change
+(recompile, restart, reload) and fragile, because the public API hands a host
+several partially ordered streams: `SvitEvent::{Committed, CanonicalEvent,
+Message, Failed}`, a transient `Outbox`, bounded `recent_*` history reads, and
+owned reads after each commit. Every client re-merges them; Lampa and the
+personal-agent eval both carry that logic. `svit-cli` hit the same race on its
+first test: a reply arrived on the outbox before the events that preceded it.
+
+Storage no longer has this split. Since 2026-10-19 process transactions and
+canonical Everruns events share one journal per process with one position and
+hash chain ([persistence](../foundations/persistence.md)). Only the API still
+exposes two owners of truth.
+
+## Decision
+
+Four concepts replace the single `Svit` struct as the runtime's organizing
+model; the journal is the only thing they share.
+
+| Concept | Owns |
+| --- | --- |
+| Process | Memory tree, `/lib` scripts, limits, version, snapshot, fork |
+| Journal | Total order of inputs, recorded observations (model and port results), commits, definition changes, outcomes |
+| Driver | The next-step decision; the Everruns loop is one driver |
+| World | Ports, mounts, the user, clock, secrets; live, replayed, or simulated |
+
+Consequences:
+
+- Observation is one durable cursor, `subscribe(from_position)`. Conversation,
+  turn, and tool views are library folds over journal entries, not channels.
+- Every nondeterministic input is recorded, so replay, fork-at-step, model
+  comparison, and offline CI over real-model transcripts use one mechanism.
+- Every surface (CLI, MCP, web inspector, optional TUI) is a client of the
+  journal. The CLI is agent-first: JSON lines, no terminal UI.
+- Port authority (a host grant, a secret handle) separates from port behavior
+  (an agent-authored definition), so new integrations need no Rust rebuild.
+
+## Phases
+
+| Phase | Scope | Done when | Status |
+| --- | --- | --- | --- |
+| P0 | `svit` CLI over the current API | A coding agent runs a session and checks memory with no TUI | Implemented |
+| P1 | Journal cursor; retire `SvitEvent`/`Outbox` split | CLI and eval use only the cursor | Under implementation |
+| P2 | Record and replay model and port results | A recorded eval case replays offline in CI | Open |
+| P3 | Worlds and `svit sim` extracted from the eval | The eval runs through `svit sim` with an unchanged score | Open |
+| P4 | Daemon, MCP, web inspector, hot reload | An instruction or Lisp port edit shows in the next turn within 2 s | Open |
+| P5 | Script-defined ports, secret handles, grant approval, MCP servers as ports | The GitHub integration flow works end to end with threat entries and tests | Open |
+| P6 | Driver trait; experimental no-loop and Lisp-loop drivers | One scenario runs under two drivers | Open |
+
+Lampa receives no new features; it is rebuilt on journal folds or retired at P4.
+
+## Alternatives considered
+
+- Better clients over the current API: rejected, each client would repeat
+  Lampa's stream re-merging.
+- Svit as an Everruns capability hosted by agentd: deferred to after P2. It
+  removes Svit's loop but also its atomic turn commit and research freedom.
+- No loop in Svit (an MCP process server driven by any agent) and the loop as a
+  Lisp program: kept as P6 experiments, since both become drivers.
+
+## Risks
+
+- Recorded request digests diverge when Everruns changes prompt assembly;
+  divergence is reported as a result, and the driver version is recorded.
+- Agent-authored ports are a new attack surface; they need threat IDs, an
+  attenuating grant model, and secret handles before P5 ships.
+- Recording model responses grows the journal; recorded observations may need
+  their own retention.

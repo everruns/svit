@@ -9,6 +9,8 @@
   registry versions the Everruns lock requires (jsonschema 0.66, serde-saphyr
   3.1, fancy-regex 0.21, regex 1.13.2). `granit-parser` stays at 3.1.0, the
   version Everruns locks, because 3.1.1 is within the seven-day release hold.
+* **Run and simulate**: Recorded the decision in [Running and Simulating Svit](research/run-and-simulate.md): one journal cursor, recorded observations for replay and simulation, a Process/Driver/World split, and agent-first surfaces instead of a TUI-first host.
+* **CLI**: Added `svit-cli` (binary `svit`), a headless JSON-lines client over the public API for sending turns and reading, writing, and executing process state. Lampa receives no new features.
 
 ## 2026-11-20
 

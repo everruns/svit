@@ -244,6 +244,19 @@ their contents into the committed root. The root stores only a descriptor;
 nodes resolve lazily through a host-owned provider. Providers are never
 serialized, so a restored process fails closed until the host reattaches them.
 
+## Command line
+
+`svit` runs and inspects persisted processes headlessly. Every command prints
+JSON lines, so a person, a script, or a coding agent can drive Svit:
+
+```console
+OPENAI_API_KEY=... cargo run --locked -p svit-cli -- send "Remember that the release color is blue."
+cargo run --locked -p svit-cli -- read /memory
+```
+
+Instances live under `.svit/` in the current directory. Ports are granted only
+with `--grant http|llm|spawn`. See the [command line guide](docs/cli.md).
+
 ## Lampa process console
 
 Lampa is the interactive reference host for one persisted Svit:
@@ -309,6 +322,7 @@ policy.
 | [Vision](docs/vision.md) | Product model and research direction |
 | [Examples](examples/README.md) | Runnable end-to-end scenarios |
 | [Svit Lisp contract](knowledge/runtimes/lisp-runtime.md) | Versioned guest-language surface |
+| [Command line](docs/cli.md) | Headless `svit` commands for running and inspecting processes |
 | [Control protocol](docs/control-protocol.md) | VAST semantics and wire contract |
 | [Security policy](SECURITY.md) | Security model, limitations, and reporting |
 | [Changelog](CHANGELOG.md) | Unreleased and released changes |

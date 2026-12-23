@@ -71,6 +71,10 @@ audit:
 pre-pr: check examples audit
     @echo "Pre-PR checks passed"
 
+# Run the headless svit CLI. `send` requires OPENAI_API_KEY.
+svit *args:
+    cargo run --locked -p svit-cli -- {{args}}
+
 # Open the Lampa process console. Requires OPENAI_API_KEY.
 lampa *args:
     cargo run --locked -p lampa -- {{args}}

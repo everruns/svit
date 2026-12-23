@@ -19,7 +19,7 @@ const pages = [
     target: "vision.md",
     title: "Vision",
     description: "The runtime model, research direction, and explicit limits of Svit.",
-    order: 5,
+    order: 6,
   },
   {
     source: "docs/memory.md",
@@ -43,25 +43,32 @@ const pages = [
     order: 4,
   },
   {
+    source: "docs/cli.md",
+    target: "cli.md",
+    title: "Command line",
+    description: "Headless svit commands for running and inspecting persisted processes.",
+    order: 5,
+  },
+  {
     source: "docs/control-protocol.md",
     target: "control-protocol.md",
     title: "Control protocol",
     description: "Versioned atomic state transitions for multiple clients controlling one process.",
-    order: 6,
+    order: 7,
   },
   {
     source: "SECURITY.md",
     target: "security.md",
     title: "Security",
     description: "Supported versions, threat boundaries, and vulnerability reporting.",
-    order: 7,
+    order: 8,
   },
   {
     source: "CHANGELOG.md",
     target: "changelog.md",
     title: "Changelog",
     description: "Published changes to Svit.",
-    order: 8,
+    order: 9,
   },
 ];
 

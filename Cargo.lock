@@ -3834,6 +3834,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "svit-cli"
+version = "0.1.0"
+dependencies = [
+ "everruns-test-support",
+ "serde_json",
+ "svit",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "svit-macros"
 version = "0.1.0"
 dependencies = [
