@@ -14,8 +14,9 @@ async fn main() -> ExitCode {
         }),
         Err(error) => return fail(&error),
     };
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
+    // Lock stdout per write, not for the whole run: `svit serve` writes its
+    // replies through Tokio's stdout, which would wait on a held lock forever.
+    let mut out = io::stdout();
     match run(std::env::args().skip(1).collect(), &host, &mut out).await {
         Ok(()) => {
             let _ = out.flush();

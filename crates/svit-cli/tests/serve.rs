@@ -153,3 +153,34 @@ async fn serve_answers_mcp_and_hot_reloads_scripts_and_instructions() {
     drop(client);
     server.await.unwrap().unwrap();
 }
+
+#[test]
+fn the_svit_binary_answers_mcp_on_stdout() {
+    use std::io::{BufRead, Write};
+    let home = tempfile::tempdir().unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_svit"))
+        .args(["--home", home.path().to_str().unwrap(), "serve"])
+        // A placeholder key: this test runs no model turn.
+        .env("OPENAI_API_KEY", "placeholder")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"ping"}}"#).unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(stdout).read_line(&mut line);
+        let _ = sender.send(line);
+    });
+    let line = receiver.recv_timeout(Duration::from_secs(20));
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    let response: Json = serde_json::from_str(&line.expect("svit serve did not answer")).unwrap();
+    assert_eq!(response["id"], 1);
+    assert_eq!(response["result"], json!({}));
+}
