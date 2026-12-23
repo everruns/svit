@@ -57,6 +57,15 @@ interface. `Ports::new()` grants nothing: hosts register `http`, `llm`, and
 `http_unrestricted` is a separately named unrestricted research-host grant.
 `llm` and `spawn` each require a host-selected reasoner.
 
+`HttpSecrets` lets scripts send credentials they cannot read. The host binds
+each secret to a name and a URL scope; a script writes `{"secret": "<name>"}`
+as a header value, and `http` substitutes the value only for a request inside
+that scope, then replaces any copy of it in the response with
+`[secret <name>]`. The value never enters process state, the model
+conversation, the journal, or a snapshot. Recordings store responses as the
+transport returned them, before that replacement, so a service that echoes
+request headers leaves the value in a recording file.
+
 `/ports` projects manuals for the exact ports installed by the current
 host, including schemas, effect classes, and limits. It is read-only and descriptive:
 host runtime registration remains the authority boundary. Resume replaces any

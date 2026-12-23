@@ -69,6 +69,20 @@ provider credentials. It does store responses in full, so treat it like any
 other transcript of the session. The Rust API is `svit::Recorder` and
 `svit::Replay`.
 
+## Secrets
+
+`--secret <name>=<ENV_VAR>@<url>` (with `--grant http`) lets `/lib` scripts
+send the value of `$ENV_VAR` to `<url>` and its paths, as the header value
+`{"secret": "<name>"}`, without reading it:
+
+```bash
+svit send --grant http --secret github=GITHUB_TOKEN@https://api.github.com/ \
+  "Add GitHub support as /lib/github, then list my open pull requests."
+```
+
+The value is read from the environment so it stays out of arguments and shell
+history. Under `--replay` an unset variable is allowed, since nothing is sent.
+
 ## Serving to an agent
 
 `svit serve` keeps one instance running and speaks MCP (JSON-RPC, one message

@@ -295,3 +295,47 @@ async fn sim_runs_a_scenario_grades_it_and_replays_it_offline() {
             .any(|line| line["type"] == "replayed" && line["matched"] == true)
     );
 }
+
+#[tokio::test]
+async fn secrets_come_from_the_environment_and_need_the_http_grant() {
+    let home = tempfile::tempdir().unwrap();
+    let scripted = host(
+        home.path(),
+        vec![
+            tool_call("read", json!({"path": "/ports/http"})),
+            SimTurn::Assistant("seen".into()),
+        ],
+    );
+    // PATH is always set; the test needs a variable without changing the
+    // process environment.
+    let secret = "path=PATH@https://api.github.com/";
+
+    let error = lines(&scripted, &["send", "hi", "--secret", secret]).await;
+    assert_eq!(error.unwrap_err(), "--secret needs --grant http");
+    let error = lines(
+        &scripted,
+        &["send", "hi", "--grant", "http", "--secret", "path"],
+    )
+    .await;
+    assert!(error.unwrap_err().starts_with("--secret expects"));
+    let unset = "github=SVIT_TEST_UNSET_VARIABLE@https://api.github.com/";
+    let error = lines(
+        &scripted,
+        &["send", "hi", "--grant", "http", "--secret", unset],
+    )
+    .await;
+    assert_eq!(
+        error.unwrap_err(),
+        "--secret github: SVIT_TEST_UNSET_VARIABLE is not set"
+    );
+
+    let output = lines(
+        &scripted,
+        &["send", "hi", "--grant", "http", "--secret", secret],
+    )
+    .await
+    .unwrap();
+    let text = serde_json::to_string(&output).unwrap();
+    assert!(text.contains("Secret `path` is usable only under https://api.github.com/"));
+    assert!(!text.contains(&std::env::var("PATH").unwrap()));
+}

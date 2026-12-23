@@ -172,6 +172,103 @@ impl HttpAllowlist {
     }
 }
 
+/// Invalid host configuration for [`HttpSecrets`].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum HttpSecretError {
+    /// Names are 1 to 64 lowercase ASCII letters, digits, `-`, or `_`.
+    #[error("invalid secret name")]
+    InvalidName,
+    /// The secret value is empty or contains a line break.
+    #[error("invalid value for secret {0}")]
+    InvalidValue(String),
+    /// The scope is not an absolute HTTP(S) URL without credentials.
+    #[error("invalid scope for secret {0}")]
+    InvalidScope(String),
+}
+
+/// Credentials that scripts name but never read.
+///
+/// A script puts `{"secret": "<name>"}` (optionally with `"prefix"`, such as
+/// `"Bearer "`) where a header value goes. The `http` port substitutes the
+/// value only for a request inside that secret's scope, and replaces any copy
+/// of the value in the response before the script sees it. The value never
+/// enters the process, the model conversation, or the journal.
+///
+/// `Debug` prints names and scopes only.
+#[derive(Clone, Default)]
+pub struct HttpSecrets {
+    entries: BTreeMap<String, (String, HttpAllowlist, String)>,
+}
+
+impl HttpSecrets {
+    /// Creates an empty secret set.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds `name`, usable only for requests under `scope` (an HTTP(S) URL
+    /// and its path descendants).
+    pub fn with(
+        mut self,
+        name: impl Into<String>,
+        value: impl Into<String>,
+        scope: impl AsRef<str>,
+    ) -> Result<Self, HttpSecretError> {
+        let name = name.into();
+        if name.is_empty()
+            || name.len() > 64
+            || !name.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte)
+            })
+        {
+            return Err(HttpSecretError::InvalidName);
+        }
+        let value = value.into();
+        if value.is_empty() || value.contains(['\r', '\n']) {
+            return Err(HttpSecretError::InvalidValue(name));
+        }
+        let allowlist = HttpAllowlist::new().allow(scope.as_ref());
+        let Some(root) = allowlist.roots.first().map(Url::to_string) else {
+            return Err(HttpSecretError::InvalidScope(name));
+        };
+        self.entries.insert(name, (value, allowlist, root));
+        Ok(self)
+    }
+
+    /// Returns whether no secret is configured.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Guest-visible descriptions: names and scopes, never values.
+    fn describe(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .map(|(name, (_, _, root))| format!("Secret `{name}` is usable only under {root}."))
+            .collect()
+    }
+
+    /// Replaces each secret value in `text` with a marker naming it.
+    fn redact(&self, text: &str) -> String {
+        let mut text = text.to_owned();
+        for (name, (value, _, _)) in &self.entries {
+            if text.contains(value.as_str()) {
+                text = text.replace(value.as_str(), &format!("[secret {name}]"));
+            }
+        }
+        text
+    }
+}
+
+impl std::fmt::Debug for HttpSecrets {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_map()
+            .entries(self.entries.iter().map(|(name, (_, _, root))| (name, root)))
+            .finish()
+    }
+}
+
 #[derive(Clone)]
 pub(super) enum HttpPolicy {
     Unrestricted,
@@ -189,20 +286,19 @@ impl HttpPolicy {
 
 pub(super) struct HttpPort {
     policy: HttpPolicy,
+    secrets: HttpSecrets,
     transport: Arc<dyn HttpTransport>,
 }
 
 impl HttpPort {
-    pub(super) fn new(allowlist: HttpAllowlist, transport: impl HttpTransport + 'static) -> Self {
+    pub(super) fn new(
+        policy: HttpPolicy,
+        secrets: HttpSecrets,
+        transport: impl HttpTransport + 'static,
+    ) -> Self {
         Self {
-            policy: HttpPolicy::Allowlist(allowlist),
-            transport: Arc::new(transport),
-        }
-    }
-
-    pub(super) fn unrestricted(transport: impl HttpTransport + 'static) -> Self {
-        Self {
-            policy: HttpPolicy::Unrestricted,
+            policy,
+            secrets,
             transport: Arc::new(transport),
         }
     }
@@ -218,7 +314,18 @@ impl Port for HttpPort {
                 "properties": {
                     "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]},
                     "url": {"type": "string"},
-                    "headers": {"type": "object", "additionalProperties": {"type": "string"}},
+                    "headers": {
+                        "type": "object",
+                        "description": "Header values are text, or {\"secret\": name, \"prefix\": text} to send a host secret without reading it.",
+                        "additionalProperties": {"anyOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "properties": {"secret": {"type": "string"}, "prefix": {"type": "string"}},
+                                "required": ["secret"]
+                            }
+                        ]}
+                    },
                     "body": {"type": "string"}
                 },
                 "required": ["method", "url"]
@@ -226,11 +333,15 @@ impl Port for HttpPort {
         )
         .effect("external")
         .output("JSON object containing status, response headers, and UTF-8-lossy body text.")
-        .limits([
-            "Host HTTP policy and transport apply.",
-            "30 second timeout.",
-            "256 KiB request body; response remains activation-local until the script reduces it.",
-        ])
+        .limits(
+            [
+                "Host HTTP policy and transport apply.".to_owned(),
+                "30 second timeout.".to_owned(),
+                "256 KiB request body; response remains activation-local until the script reduces it.".to_owned(),
+            ]
+            .into_iter()
+            .chain(self.secrets.describe()),
+        )
     }
 
     async fn execute(&self, _context: PortContext, arguments: JsonValue) -> PortResult {
@@ -248,7 +359,7 @@ impl Port for HttpPort {
         if !self.policy.allows(&url) {
             return PortResult::error("HTTP URL is not allowed");
         }
-        let headers = match parse_headers(arguments.get("headers")) {
+        let headers = match parse_headers(arguments.get("headers"), &self.secrets, &url) {
             Ok(headers) => headers,
             Err(error) => return PortResult::error(error),
         };
@@ -283,44 +394,88 @@ impl Port for HttpPort {
         {
             return PortResult::error(HttpTransportError::TooLarge.to_string());
         }
-        let body = String::from_utf8_lossy(&response.body);
-        PortResult::success(
-            json!({"status": response.status, "headers": response.headers, "body": body}),
-        )
+        // THREAT[TM-CAP-009]: A service that echoes request headers must not
+        // hand a secret back to the script.
+        let headers: BTreeMap<String, String> = response
+            .headers
+            .iter()
+            .map(|(name, value)| (name.clone(), self.secrets.redact(value)))
+            .collect();
+        let body = self
+            .secrets
+            .redact(&String::from_utf8_lossy(&response.body));
+        PortResult::success(json!({"status": response.status, "headers": headers, "body": body}))
     }
 }
 
-fn parse_headers(value: Option<&JsonValue>) -> Result<BTreeMap<String, String>, &'static str> {
+fn parse_headers(
+    value: Option<&JsonValue>,
+    secrets: &HttpSecrets,
+    url: &Url,
+) -> Result<BTreeMap<String, String>, String> {
     let Some(value) = value else {
         return Ok(BTreeMap::new());
     };
     let Some(object) = value.as_object() else {
-        return Err("HTTP headers must be an object");
+        return Err("HTTP headers must be an object".into());
     };
     if object.len() > 64 {
-        return Err("HTTP header count limit exceeded");
+        return Err("HTTP header count limit exceeded".into());
     }
     let mut headers = BTreeMap::new();
     let mut total_bytes = 0usize;
     for (name, value) in object {
-        let Some(value) = value.as_str() else {
-            return Err("HTTP header values must be text");
+        let value = match value {
+            JsonValue::String(value) => value.clone(),
+            JsonValue::Object(reference) if reference.contains_key("secret") => {
+                secret_header(reference, secrets, url)?
+            }
+            _ => return Err("HTTP header values must be text or a secret reference".into()),
         };
         if name.len() + value.len() > 8 * 1024
             || name.contains(['\r', '\n'])
             || value.contains(['\r', '\n'])
         {
-            return Err("invalid HTTP header");
+            return Err("invalid HTTP header".into());
         }
         total_bytes = total_bytes
             .checked_add(name.len() + value.len())
             .ok_or("HTTP header size limit exceeded")?;
         if total_bytes > 64 * 1024 {
-            return Err("HTTP header size limit exceeded");
+            return Err("HTTP header size limit exceeded".into());
         }
-        headers.insert(name.clone(), value.to_owned());
+        headers.insert(name.clone(), value);
     }
     Ok(headers)
+}
+
+/// Resolves `{"secret": name, "prefix": text}` for one request.
+fn secret_header(
+    reference: &serde_json::Map<String, JsonValue>,
+    secrets: &HttpSecrets,
+    url: &Url,
+) -> Result<String, String> {
+    if reference
+        .keys()
+        .any(|key| key != "secret" && key != "prefix")
+    {
+        return Err("a secret reference has only secret and prefix".into());
+    }
+    let name = reference["secret"].as_str().unwrap_or_default();
+    let prefix = match reference.get("prefix") {
+        None => "",
+        Some(JsonValue::String(prefix)) => prefix.as_str(),
+        Some(_) => return Err("a secret prefix must be text".into()),
+    };
+    let Some((value, scope, _)) = secrets.entries.get(name) else {
+        return Err("unknown secret".into());
+    };
+    // THREAT[TM-CAP-009]: A secret goes only to the scope the host bound it
+    // to, so a script cannot send it to another allowed host.
+    if !scope.allows(url) {
+        return Err(format!("secret {name} is not usable for this URL"));
+    }
+    Ok(format!("{prefix}{value}"))
 }
 
 fn path_is_within(root: &str, candidate: &str) -> bool {

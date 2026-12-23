@@ -73,8 +73,9 @@ pub use persistence::{
     ThreadHistoryCut, ThreadHistoryRetention, TransactionHead, TransactionQuery,
 };
 pub use ports::{
-    HttpAllowlist, HttpRequest, HttpResponse, HttpTransport, HttpTransportError, Port, PortContext,
-    PortDescriptor, PortExtension, PortResult, Ports, ReqwestHttpTransport,
+    HttpAllowlist, HttpRequest, HttpResponse, HttpSecretError, HttpSecrets, HttpTransport,
+    HttpTransportError, Port, PortContext, PortDescriptor, PortExtension, PortResult, Ports,
+    ReqwestHttpTransport,
 };
 pub use process::{
     Activation, Change, LogRecord, MessageIntent, Process, ProcessBuilder, ProcessId,

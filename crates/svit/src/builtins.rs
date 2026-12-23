@@ -21,11 +21,11 @@ use crate::error::sanitize_diagnostic;
 use crate::{Process, ProcessId, Reasoner, Value};
 
 pub use http::{
-    HttpAllowlist, HttpRequest, HttpResponse, HttpTransport, HttpTransportError,
-    ReqwestHttpTransport,
+    HttpAllowlist, HttpRequest, HttpResponse, HttpSecretError, HttpSecrets, HttpTransport,
+    HttpTransportError, ReqwestHttpTransport,
 };
 
-use http::HttpPort;
+use http::{HttpPolicy, HttpPort};
 use llm::LlmPort;
 use spawn::{ChildRegistry, SpawnPort};
 
@@ -261,7 +261,19 @@ impl Ports {
 
     /// Adds `http` with a host-selected allowlist and transport.
     pub fn http(self, allowlist: HttpAllowlist, transport: impl HttpTransport + 'static) -> Self {
-        self.port("http", Box::new(HttpPort::new(allowlist, transport)))
+        self.http_with_secrets(allowlist, HttpSecrets::new(), transport)
+    }
+
+    /// Adds `http` with an allowlist and secrets that scripts can send but
+    /// never read. Each secret also carries its own, narrower scope.
+    pub fn http_with_secrets(
+        self,
+        allowlist: HttpAllowlist,
+        secrets: HttpSecrets,
+        transport: impl HttpTransport + 'static,
+    ) -> Self {
+        let port = HttpPort::new(HttpPolicy::Allowlist(allowlist), secrets, transport);
+        self.port("http", Box::new(port))
     }
 
     /// Adds `http` with unrestricted HTTP(S) destinations.
@@ -271,7 +283,20 @@ impl Ports {
     pub fn http_unrestricted(self, transport: impl HttpTransport + 'static) -> Self {
         // THREAT[TM-CAP-004]: Unrestricted network authority exists only
         // behind this explicit host call; no bundle or build step adds it.
-        self.port("http", Box::new(HttpPort::unrestricted(transport)))
+        self.http_unrestricted_with_secrets(HttpSecrets::new(), transport)
+    }
+
+    /// Adds unrestricted `http` with secrets that scripts can send but never
+    /// read. A secret is still sent only inside its own scope.
+    pub fn http_unrestricted_with_secrets(
+        self,
+        secrets: HttpSecrets,
+        transport: impl HttpTransport + 'static,
+    ) -> Self {
+        // THREAT[TM-CAP-004]: Unrestricted network authority exists only
+        // behind an explicit host call; no bundle or build step adds it.
+        let port = HttpPort::new(HttpPolicy::Unrestricted, secrets, transport);
+        self.port("http", Box::new(port))
     }
 
     /// Adds `llm` using one host-selected reasoner.

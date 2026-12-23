@@ -19,9 +19,9 @@ use std::time::Duration;
 
 use serde_json::{Value as Json, json};
 use svit::{
-    DurableProcess, Error, JOURNAL_PAGE, JournalEntry, JournalRecord, Message, MessageRole, Mount,
-    Ports, Process, Reasoner, Recorder, Recording, Replay, ReqwestHttpTransport, Svit,
-    TursoProcessStore, Value,
+    DurableProcess, Error, HttpSecrets, JOURNAL_PAGE, JournalEntry, JournalRecord, Message,
+    MessageRole, Mount, Ports, Process, Reasoner, Recorder, Recording, Replay,
+    ReqwestHttpTransport, Svit, TursoProcessStore, Value,
 };
 
 /// Default model for `send` when `--model` is not given.
@@ -36,6 +36,7 @@ usage: svit [--home <dir>] [--instance <id>] <command> [args]
 commands:
   send <text>          commit a user message, run the turn, stream JSON lines
       [--model <id>] [--grant http|llm|spawn]... [--instructions <text>]
+      [--secret <name>=<ENV_VAR>@<url>]  let http scripts send $ENV_VAR to <url>
       [--mount <name>=<path>] [--mount-rw <name>=<path>]
       [--max-iterations <n>] [--timeout <seconds>]
       [--record <file>]    save model and HTTP responses for offline replay
@@ -105,6 +106,7 @@ struct Options {
     instance: Option<String>,
     model: Option<String>,
     grants: Vec<String>,
+    secrets: Vec<String>,
     instructions: Option<String>,
     mounts: Vec<(String, PathBuf, bool)>,
     max_iterations: Option<usize>,
@@ -231,6 +233,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             "--instance" | "-i" => options.instance = Some(value("--instance")?),
             "--model" => options.model = Some(value("--model")?),
             "--grant" => options.grants.push(value("--grant")?),
+            "--secret" => options.secrets.push(value("--secret")?),
             "--instructions" => options.instructions = Some(value("--instructions")?),
             "--user-model" => options.user_model = Some(value("--user-model")?),
             "--watch-instructions" => {
@@ -438,7 +441,7 @@ async fn send(
 ) -> Result<(), String> {
     let models = Models::new(options)?;
     let reasoner = models.reasoner(host, options.model.as_deref().unwrap_or(DEFAULT_MODEL))?;
-    let ports = grants(&options.grants, &reasoner, &models)?;
+    let ports = grants(options, &reasoner, &models)?;
     let process = open(home, instance, options, true).await?;
     let pending = match process.read("/inbox").map_err(text)? {
         Some(Value::Array(items)) => items.len(),
@@ -705,12 +708,15 @@ impl Models {
         }
     }
 
-    fn http(&self, ports: Ports) -> Result<Ports, String> {
+    fn http(&self, ports: Ports, secrets: &[String]) -> Result<Ports, String> {
         let live = || ReqwestHttpTransport::new().map_err(text);
+        let secrets = http_secrets(secrets, matches!(self, Self::Replay(_)))?;
         Ok(match self {
-            Self::Live => ports.http_unrestricted(live()?),
-            Self::Record(recorder, _) => ports.http_unrestricted(recorder.http(live()?)),
-            Self::Replay(replay) => ports.http_unrestricted(replay.http()),
+            Self::Live => ports.http_unrestricted_with_secrets(secrets, live()?),
+            Self::Record(recorder, _) => {
+                ports.http_unrestricted_with_secrets(secrets, recorder.http(live()?))
+            }
+            Self::Replay(replay) => ports.http_unrestricted_with_secrets(secrets, replay.http()),
         })
     }
 
@@ -745,12 +751,41 @@ impl Models {
     }
 }
 
+/// Parses `--secret <name>=<ENV_VAR>@<url>`. The value comes from the
+/// environment so it never appears in arguments or shell history. A replay
+/// sends nothing, so a missing variable is fine there: recordings never hold
+/// request headers.
+fn http_secrets(specs: &[String], replay: bool) -> Result<HttpSecrets, String> {
+    let mut secrets = HttpSecrets::new();
+    for spec in specs {
+        let parsed = spec
+            .split_once('=')
+            .and_then(|(name, rest)| rest.split_once('@').map(|(var, url)| (name, var, url)));
+        let Some((name, var, url)) = parsed else {
+            return Err(format!(
+                "--secret expects <name>=<ENV_VAR>@<url>, got {spec}"
+            ));
+        };
+        let value = match std::env::var(var) {
+            Ok(value) => value,
+            Err(_) if replay => "replayed".to_owned(),
+            Err(_) => return Err(format!("--secret {name}: {var} is not set")),
+        };
+        secrets = secrets.with(name, value, url).map_err(text)?;
+    }
+    Ok(secrets)
+}
+
 /// Builds the explicit port grants. Svit grants nothing by default.
-fn grants(names: &[String], reasoner: &Reasoner, models: &Models) -> Result<Ports, String> {
+fn grants(options: &Options, reasoner: &Reasoner, models: &Models) -> Result<Ports, String> {
+    let names = &options.grants;
+    if !options.secrets.is_empty() && !names.iter().any(|name| name == "http") {
+        return Err("--secret needs --grant http".into());
+    }
     let mut ports = Ports::new();
     for name in names {
         ports = match name.as_str() {
-            "http" => models.http(ports)?,
+            "http" => models.http(ports, &options.secrets)?,
             "llm" => ports.llm(reasoner.clone()),
             "spawn" => ports.spawn(reasoner.clone()),
             other => {

@@ -177,7 +177,7 @@ impl Server<'_> {
         };
         let model = self.options.model.as_deref().unwrap_or(DEFAULT_MODEL);
         let reasoner = self.models.reasoner(self.host, model)?;
-        let ports = grants(&self.options.grants, &reasoner, &self.models)?;
+        let ports = grants(self.options, &reasoner, &self.models)?;
         let process = open(self.home, self.instance, self.options, true).await?;
         let pending = match process.read("/inbox").map_err(text)? {
             Some(Value::Array(items)) => items.len(),

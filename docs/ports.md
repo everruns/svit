@@ -50,6 +50,30 @@ child inside the parent snapshot, or provide scheduling or supervision.
 operations or Svit Lisp standard-library functions. They are not ports and do
 not appear in `/ports`.
 
+## Secrets
+
+A script can authenticate to an API without ever holding the credential. The
+host attaches `HttpSecrets` with `Ports::http_with_secrets` or
+`Ports::http_unrestricted_with_secrets`; each secret has a name and a URL
+scope. `/ports/http` lists the names and scopes, never the values.
+
+```lisp
+(port-call "http"
+  (value-map
+    "method" "GET"
+    "url" "https://api.github.com/repos/everruns/svit"
+    "headers" (value-map
+                "authorization" (value-map "secret" "github" "prefix" "Bearer "))))
+```
+
+`http` substitutes the value only when the request URL is inside the secret's
+scope, even under unrestricted HTTP, so a script cannot send it to another
+host. A copy of the value in the response headers or body comes back as
+`[secret github]`. An agent can therefore write its own `/lib/github`
+integration in Lisp and call it in the next turn, with no Rust rebuild and no
+access to the token. The flow is tested in
+[`http_secrets.rs`](../crates/svit/tests/http_secrets.rs).
+
 ## Calling a port
 
 Svit Lisp calls an installed port with `port-call`, passing one explicit value:
