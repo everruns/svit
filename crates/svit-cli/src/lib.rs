@@ -48,6 +48,7 @@ commands:
   sim <scenario.json>  run a simulated user against a simulated world, then grade
       [--model <id>] [--user-model <id>] [--max-user-turns <n>]
       [--record <file>] [--replay <file>]
+      [--driver everruns|lisp]  Svit's loop, or the loop as a Lisp program
   serve                serve the instance as an MCP server on stdio
       [--watch-instructions <file>] [--watch-lib <dir>] [--inspect <port>]
       and send's flags
@@ -117,6 +118,7 @@ struct Options {
     grants: Vec<String>,
     secrets: Vec<String>,
     mcp: Vec<String>,
+    driver: Option<String>,
     mcp_env: Vec<String>,
     instructions: Option<String>,
     mounts: Vec<(String, PathBuf, bool)>,
@@ -249,6 +251,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             "--grant" => options.grants.push(value("--grant")?),
             "--secret" => options.secrets.push(value("--secret")?),
             "--mcp" => options.mcp.push(value("--mcp")?),
+            "--driver" => options.driver = Some(value("--driver")?),
             "--mcp-env" => options.mcp_env.push(value("--mcp-env")?),
             "--instructions" => options.instructions = Some(value("--instructions")?),
             "--user-model" => options.user_model = Some(value("--user-model")?),
@@ -595,7 +598,12 @@ async fn sim(
     if let Some(timeout) = options.timeout {
         scenario.turn_timeout = Duration::from_secs(timeout);
     }
-    let run = svit_sim::run(&scenario, agent, &world, &user)
+    let mut driver: Box<dyn svit_sim::Driver> = match options.driver.as_deref() {
+        None | Some("everruns") => Box::new(svit_sim::Everruns::new(agent)),
+        Some("lisp") => Box::new(svit_sim::LispLoop::new(agent)),
+        Some(other) => return Err(format!("unknown driver {other}; expected everruns or lisp")),
+    };
+    let run = svit_sim::run_with(&scenario, driver.as_mut(), &world, &user)
         .await
         .map_err(|failure| failure.message)?;
     for turn in &run.conversation {
@@ -622,6 +630,7 @@ async fn sim(
     result["user_turns"] = json!(run.user_turns);
     result["ended_by_user"] = json!(run.ended_by_user);
     result["failure"] = json!(run.failure);
+    result["driver"] = json!(run.driver);
     emit(out, result)?;
     let failure = run.failure.map(|failure| failure.message);
     match failure.or(models.finish(out)?.err()) {

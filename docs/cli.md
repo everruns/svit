@@ -188,6 +188,14 @@ of checks met, the missed checks, and any forbidden outcome.
 a recorded simulation replays offline. The Rust API is the `svit-sim` crate:
 `svit_sim::run` with any `World` and `User`.
 
+`--driver lisp` runs the same scenario with a different agent loop: instead of
+Svit's reason/act loop, each user message runs `/lib/agent-loop`, a Svit Lisp
+program that asks the model for one JSON decision at a time through the `llm`
+port (`{"call": port, "input": ...}` or `{"reply": text}`) and calls the
+world's ports itself. The world, user, and checks stay the same, so the result
+compares the two loops. The Rust API is `svit_sim::run_with` with an
+`Everruns` or `LispLoop` driver, and `LispLoop::source` replaces the program.
+
 ## Interrupted turns
 
 A message committed by a `send` that was interrupted stays in the inbox. The

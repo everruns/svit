@@ -40,6 +40,9 @@ All notable changes to Svit will be documented here.
   the header value `{"secret": "<name>"}` without reading it, only inside the
   secret's URL scope, and copies in responses come back redacted. `svit` takes
   `--secret <name>=<ENV_VAR>@<url>`.
+- Add `svit_sim::Driver`, `run_with`, and the `Everruns` and `LispLoop`
+  drivers, and `svit sim --driver everruns|lisp`: the same scenario runs under
+  Svit's loop or under an agent loop written in Svit Lisp.
 - Add `svit grant`, `svit revoke`, and `svit grants`: a person approves HTTP
   roots, secrets, and MCP servers for an instance, stored outside the process;
   `send` and a running `serve` pick them up.

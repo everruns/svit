@@ -5,7 +5,10 @@ use everruns_test_support::{
 };
 use serde_json::json;
 use svit::{Reasoner, Recorder, Replay};
-use svit_sim::{Grade, JsonWorld, ModelUser, Scenario, ScriptedUser, UserBrief, run};
+use svit_sim::{
+    Driver, Everruns, Grade, JsonWorld, LispLoop, ModelUser, Scenario, ScriptedUser, UserBrief,
+    run, run_with,
+};
 
 fn close_ticket() -> SimTurn {
     SimTurn::ToolCalls(vec![SimToolCall {
@@ -23,6 +26,34 @@ fn model(turns: Vec<SimTurn>) -> Reasoner {
         LLMSIM_MODEL_ID,
         llm_sim_provider(LlmSimConfig::scripted(turns)),
     )
+}
+
+/// A model port that answers in call order: each Lisp-loop model call is a
+/// fresh one-prompt conversation, which the simulated provider cannot step
+/// through.
+struct Decisions(std::sync::Mutex<std::collections::VecDeque<&'static str>>);
+
+#[svit::async_trait]
+impl svit::Port for Decisions {
+    fn descriptor(&self) -> svit::PortDescriptor {
+        svit::PortDescriptor::new("Scripted decisions.", json!({"type": "object"}))
+    }
+
+    async fn execute(
+        &self,
+        _context: svit::PortContext,
+        _input: serde_json::Value,
+    ) -> svit::PortResult {
+        match self.0.lock().unwrap().pop_front() {
+            Some(text) => svit::PortResult::text(text),
+            None => svit::PortResult::error("no scripted decision left"),
+        }
+    }
+}
+
+fn lisp_loop<const N: usize>(decisions: [&'static str; N]) -> LispLoop {
+    LispLoop::new(model(Vec::new()))
+        .model_port(Box::new(Decisions(std::sync::Mutex::new(decisions.into()))))
 }
 
 fn world() -> JsonWorld {
@@ -137,4 +168,59 @@ async fn a_recorded_simulation_with_a_model_user_replays_offline() {
     assert_eq!(replayed.conversation, recorded.conversation);
     assert_eq!(replayed.world, recorded.world);
     replay.finish().unwrap();
+}
+
+/// The same scenario, world, user, and checks under both drivers.
+#[tokio::test]
+async fn one_scenario_runs_under_the_everruns_and_lisp_drivers() {
+    let checks = [json!({"in": "tickets", "where": {"id": "t1"}, "expect": {"status": "closed"}})];
+    let everruns = model(vec![
+        close_ticket(),
+        SimTurn::Assistant("Closed t1.".into()),
+        SimTurn::Assistant("You're welcome.".into()),
+    ]);
+    // The Lisp loop asks its model port for one JSON decision per step.
+    let lisp = lisp_loop([
+        r#"{"call": "tickets", "input": {"action": "update", "id": "t1", "status": "closed"}}"#,
+        r#"{"reply": "Closed t1."}"#,
+        r#"{"reply": "You're welcome."}"#,
+    ]);
+    let mut drivers: Vec<Box<dyn Driver>> = vec![Box::new(Everruns::new(everruns)), Box::new(lisp)];
+
+    for driver in &mut drivers {
+        let world = world();
+        let user = ScriptedUser::new(["Also, thanks!"]);
+        let address = format!("svit://local/sim/driver-{}", driver.name());
+        let run = run_with(&scenario(&address), driver.as_mut(), &world, &user)
+            .await
+            .unwrap();
+        assert_eq!(run.failure, None, "{}: {:?}", run.driver, run.conversation);
+        assert_eq!(run.final_reply(), "You're welcome.", "{}", run.driver);
+        assert_eq!(run.log.len(), 1, "{}", run.driver);
+        assert_eq!(run.tool_results, 1, "{}", run.driver);
+        let grade = Grade::of(&checks, &[], &run.world, &json!(run.log), 0);
+        assert_eq!(grade.outcome, Some(1.0), "{}", run.driver);
+    }
+}
+
+#[tokio::test]
+async fn a_lisp_loop_that_answers_badly_fails_as_the_agent() {
+    let user = ScriptedUser::new(Vec::<String>::new());
+    let mut driver = lisp_loop(["not json"]);
+    let run = run_with(
+        &scenario("svit://local/sim/lisp-bad"),
+        &mut driver,
+        &world(),
+        &user,
+    )
+    .await
+    .unwrap();
+    let failure = run.failure.expect("unparseable decision");
+    assert_eq!(failure.kind, svit_sim::FailureKind::Agent);
+    assert!(
+        failure.message.starts_with("agent loop failed"),
+        "{}",
+        failure.message
+    );
+    assert_eq!(run.log.len(), 0);
 }

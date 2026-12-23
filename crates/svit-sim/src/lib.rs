@@ -4,7 +4,8 @@
 //! A simulation is a [`Scenario`] (instructions, the user's brief, limits),
 //! a [`World`] (host ports over simulated state, with a call log), and a
 //! [`User`] that answers each agent reply. [`run`] drives one fresh Svit
-//! process through the conversation and returns a [`Run`] with the
+//! process through the conversation (and [`run_with`] does so with any
+//! [`Driver`]) and returns a [`Run`] with the
 //! conversation, the final world, and the call log, ready for [`checks`].
 //!
 //! Decision: the runner owns only the loop. Worlds and users are traits, so
@@ -14,6 +15,7 @@
 //! together, so a whole simulation replays offline.
 
 pub mod checks;
+mod driver;
 mod user;
 mod world;
 
@@ -21,8 +23,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
-use svit::{Message, MessageRole, Ports, Reasoner, Svit, SvitError};
+use svit::{Ports, Reasoner};
 
+pub use driver::{DEFAULT_LISP_LOOP, Driver, Everruns, LispLoop};
 pub use user::{ModelUser, ScriptedUser, User, UserBrief, UserTurn};
 pub use world::{JsonWorld, World};
 
@@ -132,6 +135,8 @@ pub struct Run {
     pub log: Vec<Json>,
     /// Why the run ended early, if it did.
     pub failure: Option<Failure>,
+    /// The [`Driver`] that ran the agent.
+    pub driver: String,
 }
 
 impl Run {
@@ -146,15 +151,27 @@ impl Run {
     }
 }
 
-/// Runs one simulation on a fresh Svit process.
+/// Runs one simulation on a fresh Svit process with Svit's own loop.
+///
+/// Equivalent to [`run_with`] and an [`Everruns`] driver.
+pub async fn run(
+    scenario: &Scenario,
+    reasoner: Reasoner,
+    world: &dyn World,
+    user: &dyn User,
+) -> Result<Run, Failure> {
+    run_with(scenario, &mut Everruns::new(reasoner), world, user).await
+}
+
+/// Runs one simulation with `driver` deciding the agent's side.
 ///
 /// Each agent reply goes to the user until the user is done, the turn cap is
 /// reached, or the agent fails. Setup failures return `Err`; failures during
 /// the conversation are reported in [`Run::failure`] with everything
 /// observed up to that point.
-pub async fn run(
+pub async fn run_with(
     scenario: &Scenario,
-    reasoner: Reasoner,
+    driver: &mut dyn Driver,
     world: &dyn World,
     user: &dyn User,
 ) -> Result<Run, Failure> {
@@ -162,21 +179,7 @@ pub async fn run(
     for (name, port) in world.ports() {
         ports = ports.port(name, port);
     }
-    fn infra(error: impl std::fmt::Display) -> Failure {
-        Failure::infra(error.to_string())
-    }
-    let mut svit = Svit::builder(scenario.address.clone())
-        .map_err(infra)?
-        .instructions(scenario.instructions.clone())
-        .reasoner(reasoner)
-        .max_iterations(scenario.max_iterations)
-        .ports(ports)
-        .build()
-        .await
-        .map_err(infra)?;
-    let inbox = svit.inbox();
-    let mut journal = svit.journal();
-    svit.start().map_err(infra)?;
+    driver.start(scenario, ports).await?;
 
     let mut conversation = Vec::new();
     let mut next = scenario.opening.clone();
@@ -186,32 +189,21 @@ pub async fn run(
     loop {
         user_turns += 1;
         conversation.push(Turn::new("user", next.clone()));
-        if let Err(error) = inbox.send(Message::user(next.clone())).await {
-            failure = Some(Failure::agent(format!("inbox rejected message: {error}")));
-            break;
-        }
-        let reply = match tokio::time::timeout(scenario.turn_timeout, journal.next_reply()).await {
-            Ok(Ok(Some(message))) => message.text().unwrap_or_default().to_owned(),
-            Ok(Ok(None)) => {
-                failure = Some(Failure::agent("agent stopped before replying"));
-                break;
-            }
-            Ok(Err(SvitError::LoopFailed(diagnostic))) => {
-                failure = Some(Failure::agent(diagnostic));
-                break;
-            }
-            Ok(Err(error)) => {
-                failure = Some(Failure::agent(format!("journal failed: {error}")));
-                break;
-            }
-            Err(_) => {
-                failure = Some(Failure::agent(format!(
-                    "agent did not reply within {}s",
-                    scenario.turn_timeout.as_secs()
-                )));
-                break;
-            }
-        };
+        let reply =
+            match tokio::time::timeout(scenario.turn_timeout, driver.reply(&conversation)).await {
+                Ok(Ok(reply)) => reply,
+                Ok(Err(error)) => {
+                    failure = Some(error);
+                    break;
+                }
+                Err(_) => {
+                    failure = Some(Failure::agent(format!(
+                        "agent did not reply within {}s",
+                        scenario.turn_timeout.as_secs()
+                    )));
+                    break;
+                }
+            };
         conversation.push(Turn::new("assistant", reply));
         if user_turns >= scenario.max_user_turns {
             break;
@@ -232,19 +224,7 @@ pub async fn run(
         }
     }
 
-    drop(inbox);
-    let tool_results = match tokio::time::timeout(Duration::from_secs(60), svit.block()).await {
-        Ok(Ok(())) => svit
-            .messages()
-            .map(|messages| {
-                messages
-                    .iter()
-                    .filter(|message| message.role == MessageRole::ToolResult)
-                    .count()
-            })
-            .unwrap_or(0),
-        _ => 0,
-    };
+    let tool_results = driver.finish().await;
     Ok(Run {
         conversation,
         user_turns,
@@ -253,6 +233,7 @@ pub async fn run(
         world: world.state(),
         log: world.log(),
         failure,
+        driver: driver.name().to_owned(),
     })
 }
 

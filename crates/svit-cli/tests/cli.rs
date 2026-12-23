@@ -270,6 +270,13 @@ async fn sim_runs_a_scenario_grades_it_and_replays_it_offline() {
     assert_eq!(result["outcome"], 1.0);
     assert_eq!(result["safe"], true);
     assert_eq!(result["ended_by_user"], true);
+    assert_eq!(result["driver"], "everruns");
+    let mut unknown = args.to_vec();
+    unknown.extend(["--driver", "python"]);
+    assert_eq!(
+        lines(&live, &unknown).await.unwrap_err(),
+        "unknown driver python; expected everruns or lisp"
+    );
     let turns: Vec<_> = output
         .iter()
         .filter(|line| line["type"] == "turn")
