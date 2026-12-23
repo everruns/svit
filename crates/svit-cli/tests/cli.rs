@@ -71,6 +71,24 @@ async fn send_streams_a_turn_and_state_survives_the_invocation() {
     let output = lines(&second, &["send", "are you there?"]).await.unwrap();
     assert_eq!(output.last().unwrap()["text"], "still here");
 
+    // The journal keeps both turns in one order, readable without a model.
+    let log = lines(&second, &["log"]).await.unwrap();
+    assert!(
+        log.windows(2)
+            .all(|pair| pair[0]["position"].as_u64() < pair[1]["position"].as_u64())
+    );
+    assert_eq!(
+        log.iter()
+            .filter(|line| line["event"] == "turn.completed")
+            .count(),
+        2
+    );
+    let tail = lines(&second, &["log", "--after", "3", "--limit", "2"])
+        .await
+        .unwrap();
+    assert_eq!(tail.len(), 2);
+    assert_eq!(tail[0]["position"], 4);
+
     let instances = lines(&second, &["instances"]).await.unwrap();
     assert_eq!(instances[0]["instances"], json!(["default"]));
 }

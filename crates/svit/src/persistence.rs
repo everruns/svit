@@ -643,6 +643,15 @@ pub trait DurableProcessHandle: Sized + Send + Sync {
         session_id: SessionId,
         limit: usize,
     ) -> Result<Vec<Event>>;
+    /// Reads up to `limit` journal entries after `after`, in journal order.
+    ///
+    /// The journal is the adapter's single total order of process
+    /// transactions and canonical events. Positions cut by retention are
+    /// absent; a retained event whose payload was reclaimed reads as
+    /// [`crate::JournalRecord::Reclaimed`].
+    async fn read_journal(&self, after: u64, limit: usize) -> Result<Vec<crate::JournalEntry>>;
+    /// Returns the position of the newest journal entry, or zero when empty.
+    async fn journal_head(&self) -> u64;
     /// Durably commits one host write.
     async fn write(&mut self, path: &str, value: Value) -> Result<Change>;
     /// Durably commits one host removal.

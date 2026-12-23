@@ -13,7 +13,7 @@ tags:
 
 ## Status
 
-Accepted 2026-12-23. P0 implemented; P1 to P6 under implementation.
+Accepted 2026-12-23. P0 implemented; P1 partly implemented; P2 to P6 open.
 
 ## Problem
 
@@ -58,7 +58,7 @@ Consequences:
 | Phase | Scope | Done when | Status |
 | --- | --- | --- | --- |
 | P0 | `svit` CLI over the current API | A coding agent runs a session and checks memory with no TUI | Implemented |
-| P1 | Journal cursor; retire `SvitEvent`/`Outbox` split | CLI and eval use only the cursor | Under implementation |
+| P1 | Journal cursor; retire `SvitEvent`/`Outbox` split | CLI and eval use only the cursor | Cursor implemented; CLI migrated; retirement under implementation |
 | P2 | Record and replay model and port results | A recorded eval case replays offline in CI | Open |
 | P3 | Worlds and `svit sim` extracted from the eval | The eval runs through `svit sim` with an unchanged score | Open |
 | P4 | Daemon, MCP, web inspector, hot reload | An instruction or Lisp port edit shows in the next turn within 2 s | Open |

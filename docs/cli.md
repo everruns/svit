@@ -23,7 +23,8 @@ it.
 
 | Command | Output |
 | --- | --- |
-| `send <text>` | Commits a user message, runs the turn, and streams `commit`, `message`, and `reply` lines. Exits non-zero with a `failed` line if the turn fails. |
+| `send <text>` | Commits a user message, runs the turn, and streams its journal entries as `commit` and `event` lines, then a `reply` line. Exits non-zero with a `failed` line if the turn fails. |
+| `log [--after <pos>] [--limit <n>]` | Journal entries in order: commits with their paths, events with their type and any message. |
 | `ls [path]` | Child names under a path, default `/`. |
 | `read <path>` | The committed value and process version. |
 | `stat <path>` | Node facts: kind, size, mount access, locality. |

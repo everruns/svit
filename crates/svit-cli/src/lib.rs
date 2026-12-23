@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use serde_json::{Value as Json, json};
 use svit::{
-    DurableProcess, Error, Message, MessageRole, Mount, ObserveError, Ports, Process, Reasoner,
-    ReqwestHttpTransport, Svit, SvitEvent, TursoProcessStore, Value,
+    DurableProcess, Error, JOURNAL_PAGE, JournalEntry, JournalRecord, Message, MessageRole, Mount,
+    Ports, Process, Reasoner, ReqwestHttpTransport, Svit, TursoProcessStore, Value,
 };
 
 /// Default model for `send` when `--model` is not given.
@@ -34,6 +34,7 @@ commands:
       [--model <id>] [--grant http|llm|spawn]... [--instructions <text>]
       [--mount <name>=<path>] [--mount-rw <name>=<path>]
       [--max-iterations <n>] [--timeout <seconds>]
+  log                  print journal entries in order [--after <pos>] [--limit <n>]
   ls [path]            list child names (default /)
   read <path>          print one committed value
   stat <path>          print node facts
@@ -96,6 +97,8 @@ struct Options {
     mounts: Vec<(String, PathBuf, bool)>,
     max_iterations: Option<usize>,
     timeout: Option<u64>,
+    after: Option<u64>,
+    limit: Option<usize>,
     positional: Vec<String>,
 }
 
@@ -119,6 +122,7 @@ pub async fn run(
         ("help", _) => writeln!(out, "{USAGE}").map_err(io),
         ("instances", []) => instances(&home, out),
         ("send", [text]) => send(&home, &instance, text, &options, host, out).await,
+        ("log", []) => log(&home, &instance, &options, out).await,
         ("ls", []) => ls(&home, &instance, "/", out).await,
         ("ls", [path]) => ls(&home, &instance, path, out).await,
         ("read", [path]) => {
@@ -200,6 +204,20 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
                     value("--timeout")?
                         .parse()
                         .map_err(|_| "--timeout expects seconds")?,
+                );
+            }
+            "--after" => {
+                options.after = Some(
+                    value("--after")?
+                        .parse()
+                        .map_err(|_| "--after expects a journal position")?,
+                );
+            }
+            "--limit" => {
+                options.limit = Some(
+                    value("--limit")?
+                        .parse()
+                        .map_err(|_| "--limit expects a number")?,
                 );
             }
             "--" => options.positional.extend(args.by_ref()),
@@ -371,9 +389,8 @@ async fn send(
         builder = builder.max_iterations(max);
     }
     let mut svit = builder.build().await.map_err(text)?;
+    let mut journal = svit.journal_tail().await.map_err(text)?;
     let inbox = svit.inbox();
-    let mut outbox = svit.outbox();
-    let mut events = svit.events();
     svit.start().map_err(text)?;
     inbox
         .send(Message::user(message.to_owned()))
@@ -381,41 +398,45 @@ async fn send(
         .map_err(text)?;
 
     // A message left queued by an interrupted earlier run is answered first,
-    // so wait for every reply up to and including this one.
+    // so follow the journal through every turn up to and including this one.
     let mut remaining = pending + 1;
     let deadline = tokio::time::Instant::now()
         + Duration::from_secs(options.timeout.unwrap_or(DEFAULT_TURN_TIMEOUT_SECS));
+    let mut reply: Option<Message> = None;
     let mut failure = None;
-    // Observers are separate channels, so a reply can be ready before the
-    // events that preceded it. Prefer events, and drain them before exiting.
-    // (The journal cursor replaces this re-merging.)
     while remaining > 0 {
-        tokio::select! {
-            biased;
-            event = events.recv() => match event {
-                Ok(SvitEvent::Failed(error)) => { failure = Some(error); break; }
-                Ok(event) => emit_event(out, event)?,
-                Err(ObserveError::Lagged(_)) => {}
-                Err(error) => { failure = Some(error.to_string()); break; }
-            },
-            reply = outbox.recv() => match reply {
-                Ok(reply) => {
-                    remaining -= 1;
-                    while let Ok(event) = events.try_recv() {
-                        emit_event(out, event)?;
-                    }
-                    emit(out, json!({
-                        "type": "reply",
-                        "text": reply.text().unwrap_or_default(),
-                        "message": message_json(&reply),
-                    }))?;
-                }
-                Err(ObserveError::Lagged(_)) => {}
-                Err(error) => { failure = Some(error.to_string()); break; }
-            },
-            () = tokio::time::sleep_until(deadline) => {
-                failure = Some("timed out waiting for the turn to finish".into());
+        let entry = match tokio::time::timeout_at(deadline, journal.next()).await {
+            Ok(Ok(Some(entry))) => entry,
+            Ok(Ok(None)) => {
+                failure = Some("the process loop stopped before the turn finished".to_owned());
                 break;
+            }
+            Ok(Err(error)) => {
+                failure = Some(error.to_string());
+                break;
+            }
+            Err(_) => {
+                failure = Some("timed out waiting for the turn to finish".to_owned());
+                break;
+            }
+        };
+        if let Some(message) = entry.message()
+            && message.role == MessageRole::Agent
+        {
+            reply = Some(message);
+        }
+        emit_entry(out, &entry)?;
+        if entry.completes_turn() {
+            remaining -= 1;
+            if let Some(reply) = reply.take() {
+                emit(
+                    out,
+                    json!({
+                        "type": "reply",
+                        "position": entry.position,
+                        "text": reply.text().unwrap_or_default(),
+                    }),
+                )?;
             }
         }
     }
@@ -428,18 +449,56 @@ async fn send(
     stopped.map_err(text)
 }
 
-fn emit_event(out: &mut dyn std::io::Write, event: SvitEvent) -> Result<(), String> {
-    match event {
-        SvitEvent::Committed(change) => emit(
-            out,
-            json!({"type": "commit", "version": change.version(), "paths": change.paths()}),
-        ),
-        SvitEvent::Message(message) if message.role != MessageRole::User => emit(
-            out,
-            json!({"type": "message", "message": message_json(&message)}),
-        ),
-        _ => Ok(()),
+async fn log(
+    home: &Path,
+    instance: &str,
+    options: &Options,
+    out: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    let process = open(home, instance, options, false).await?;
+    let mut after = options.after.unwrap_or(0);
+    let mut remaining = options.limit.unwrap_or(usize::MAX);
+    while remaining > 0 {
+        let page = process
+            .read_journal(after, remaining.min(JOURNAL_PAGE))
+            .await
+            .map_err(text)?;
+        let Some(last) = page.last() else { break };
+        after = last.position;
+        remaining = remaining.saturating_sub(page.len());
+        for entry in &page {
+            emit_entry(out, entry)?;
+        }
     }
+    Ok(())
+}
+
+/// Prints one journal entry as one JSON line.
+///
+/// Commits carry their version and touched paths. Events carry their
+/// canonical type and, when they hold a conversation message, its projection.
+fn emit_entry(out: &mut dyn std::io::Write, entry: &JournalEntry) -> Result<(), String> {
+    let line = match &entry.record {
+        JournalRecord::Commit(change) => json!({
+            "position": entry.position,
+            "type": "commit",
+            "version": change.version(),
+            "paths": change.paths(),
+        }),
+        JournalRecord::Event(event) => {
+            let mut line = json!({
+                "position": entry.position,
+                "type": "event",
+                "event": event.event_type,
+            });
+            if let Some(message) = entry.message() {
+                line["message"] = message_json(&message);
+            }
+            line
+        }
+        _ => json!({"position": entry.position, "type": "reclaimed"}),
+    };
+    emit(out, line)
 }
 
 /// Builds the explicit port grants. Svit grants nothing by default.

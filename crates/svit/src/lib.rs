@@ -35,6 +35,7 @@
 pub mod control;
 mod error;
 pub mod hooks;
+mod journal;
 mod limits;
 pub mod mounts;
 mod persistence;
@@ -59,6 +60,7 @@ pub use error::{Error, Result};
 pub use everruns::{ContentPart, MessageRole, OpenAI, ReasoningContentPart, ReasoningText};
 pub use everruns_core::RuntimeMessage as Message;
 pub use hooks::{ActivationEvent, ActivationHook, ActivationRequest, ActivationStatus, HookAction};
+pub use journal::{JOURNAL_PAGE, Journal, JournalEntry, JournalRecord};
 pub use limits::Limits;
 pub use mounts::{
     Locality, Mount, MountAccess, MountDescriptor, MountNode, MountNodeKind, MountPath,

@@ -1,7 +1,39 @@
 # Events
 
-Svit exposes several related signals with different durability and ownership.
-They are intentionally not one undifferentiated event stream.
+## The journal
+
+Every commit and every canonical reason/act event of a process has one
+position in its journal. Read it with a cursor:
+
+```rust
+let mut journal = svit.journal();
+while let Some(entry) = journal.next().await? {
+    if let Some(change) = entry.change() {
+        println!("{} commit v{} {:?}", entry.position, change.version(), change.paths());
+    }
+    if let Some(message) = entry.message() {
+        println!("{} {:?} {:?}", entry.position, message.role, message.text());
+    }
+    if entry.completes_turn() {
+        println!("{} turn completed", entry.position);
+    }
+}
+```
+
+`next` waits while the loop is open, returns `None` after the loop stopped and
+every entry was read, and returns `SvitError::LoopFailed` after a failed loop.
+A cursor never lags: it reads the journal itself, so a late or restarted
+client resumes with `journal_after(position)`. `journal_tail()` starts at the
+current end. A persisted process reads its durable journal; a volatile one
+keeps the newest 16,384 entries in memory. Conversation messages and turn
+boundaries are projections of entries, not separate streams.
+
+The channels below predate the journal and remain while hosts migrate.
+
+## Older signals
+
+Svit also exposes several related signals with different durability and
+ownership.
 
 | Signal | Meaning | Durable source |
 | --- | --- | --- |

@@ -1603,6 +1603,50 @@ impl TursoProcessStore {
         Ok(events)
     }
 
+    /// Reads journal entries of `address` after `after`, in position order.
+    async fn read_journal(
+        &self,
+        address: &ProcessId,
+        after: u64,
+        limit: usize,
+    ) -> Result<Vec<crate::JournalEntry>> {
+        let limit = limit.clamp(1, crate::JOURNAL_PAGE);
+        let connection = self.database.connect().map_err(store_error)?;
+        let mut rows = connection
+            .query(
+                "SELECT j.position, j.kind, j.payload_hash, b.bytes \
+                 FROM journal j LEFT JOIN blobs b ON b.hash = j.payload_hash \
+                 WHERE j.address = ?1 AND j.position > ?2 ORDER BY j.position LIMIT ?3",
+                params![address.as_str(), to_i64(after)?, to_i64(limit as u64)?],
+            )
+            .await
+            .map_err(store_error)?;
+        let mut entries = Vec::new();
+        while let Some(row) = rows.next().await.map_err(store_error)? {
+            let position = u64_column(&row, 0)?;
+            let kind = text(&row, 1)?;
+            let reclaimed = matches!(row.get_value(3).map_err(store_error)?, SqlValue::Null);
+            let record = match kind.as_str() {
+                _ if reclaimed => crate::JournalRecord::Reclaimed,
+                JOURNAL_TRANSACTION => {
+                    let transaction: ProcessTransaction =
+                        decode_content_addressed(&row, 2, 3, "transaction")?;
+                    if transaction.position != position || &transaction.address != address {
+                        return invalid("journal transaction does not match its entry");
+                    }
+                    crate::JournalRecord::Commit(crate::Change::from_transaction(&transaction))
+                }
+                JOURNAL_EVENT => {
+                    let event: Event = decode_content_addressed(&row, 2, 3, "event")?;
+                    crate::JournalRecord::Event(Box::new(event))
+                }
+                _ => return invalid("journal entry kind is unknown"),
+            };
+            entries.push(crate::JournalEntry { position, record });
+        }
+        Ok(entries)
+    }
+
     async fn recent_thread_messages(
         &self,
         address: &ProcessId,
@@ -2766,6 +2810,18 @@ impl DurableProcess {
             .await
     }
 
+    /// Returns the position of the newest journal entry, or zero when empty.
+    pub async fn journal_head(&self) -> u64 {
+        self.head.lock().await.position().unwrap_or(0)
+    }
+
+    /// Reads up to `limit` journal entries after `after`.
+    pub async fn read_journal(&self, after: u64, limit: usize) -> Result<Vec<crate::JournalEntry>> {
+        self.store
+            .read_journal(self.process.id(), after, limit)
+            .await
+    }
+
     /// Persists an on-demand replay or migration snapshot without cutting history.
     pub async fn snapshot(&self) -> Result<PersistenceSnapshot> {
         let head = self.head.lock().await;
@@ -2959,6 +3015,14 @@ impl DurableProcessHandle for DurableProcess {
 
     async fn transactions(&self, query: TransactionQuery) -> Result<Vec<ProcessTransaction>> {
         DurableProcess::transactions(self, query).await
+    }
+
+    async fn read_journal(&self, after: u64, limit: usize) -> Result<Vec<crate::JournalEntry>> {
+        DurableProcess::read_journal(self, after, limit).await
+    }
+
+    async fn journal_head(&self) -> u64 {
+        DurableProcess::journal_head(self).await
     }
 
     async fn snapshot(&self) -> Result<Self::Snapshot> {

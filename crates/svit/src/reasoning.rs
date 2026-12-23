@@ -26,6 +26,9 @@ use thiserror::Error;
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 use tokio::task::JoinHandle;
 
+use crate::journal::{
+    Journal, JournalEntry, JournalHub, JournalSource, LoopState, VolatileJournal,
+};
 use crate::thread_history::VolatileThreadEventLog;
 use crate::tools::{FunctionTool, tool_error, tool_json};
 use crate::{
@@ -87,6 +90,10 @@ pub enum SvitError {
     /// A completed turn did not produce an assistant message.
     #[error("Svit turn completed without an assistant message")]
     MissingOutboxMessage,
+
+    /// The process loop stopped with a sanitized failure.
+    #[error("Svit process loop failed: {0}")]
+    LoopFailed(String),
 }
 
 /// Failure while observing a transient Svit stream.
@@ -189,6 +196,7 @@ struct ProcessState {
     compaction_checkpoints: Arc<dyn CompactionCheckpointStore>,
     thread_retention: Arc<dyn ThreadHistoryRetention>,
     turn_input: Arc<Mutex<TurnInput>>,
+    journal: Arc<JournalHub>,
     durable: bool,
 }
 
@@ -236,6 +244,7 @@ impl ProcessState {
             event_log,
             compaction_checkpoints,
             turn_input: Arc::default(),
+            journal: Arc::new(JournalHub::new(false)),
             durable: false,
         }
     }
@@ -254,12 +263,26 @@ impl ProcessState {
             compaction_checkpoints,
             thread_retention,
             turn_input: Arc::default(),
+            journal: Arc::new(JournalHub::new(true)),
             durable: true,
         })
     }
 
     fn view(&self) -> Arc<Mutex<Process>> {
         self.view.clone()
+    }
+
+    /// Records a committed change in the journal, then notifies observers.
+    fn publish(&self, change: &Change) {
+        self.journal.record_commit(change);
+        publish_committed(&self.event_sender, change);
+    }
+
+    fn journal_source(&self) -> Arc<dyn JournalSource> {
+        Arc::new(ProcessJournal {
+            owner: self.owner.clone(),
+            volatile: self.journal.volatile(),
+        })
     }
 
     fn event_sender(&self) -> broadcast::Sender<SvitEvent> {
@@ -270,7 +293,7 @@ impl ProcessState {
         let mut owner = self.owner.lock().await;
         let change = owner.write(path, value).await?;
         self.refresh_view(owner.as_ref())?;
-        publish_committed(&self.event_sender, &change);
+        self.publish(&change);
         Ok(change)
     }
 
@@ -278,7 +301,7 @@ impl ProcessState {
         let mut owner = self.owner.lock().await;
         let change = owner.remove(path).await?;
         self.refresh_view(owner.as_ref())?;
-        publish_committed(&self.event_sender, &change);
+        self.publish(&change);
         Ok(change)
     }
 
@@ -291,7 +314,7 @@ impl ProcessState {
         let mut owner = self.owner.lock().await;
         let activation = owner.exec(path, input, ports).await?;
         self.refresh_view(owner.as_ref())?;
-        publish_committed(&self.event_sender, &activation_change(&activation));
+        self.publish(&activation_change(&activation));
         Ok(activation)
     }
 
@@ -299,7 +322,7 @@ impl ProcessState {
         let mut owner = self.owner.lock().await;
         let change = owner.enqueue_inbox(value).await?;
         self.refresh_view(owner.as_ref())?;
-        publish_committed(&self.event_sender, &change);
+        self.publish(&change);
         Ok(change)
     }
 
@@ -307,7 +330,7 @@ impl ProcessState {
         let mut owner = self.owner.lock().await;
         let change = owner.acknowledge_inbox(expected).await?;
         self.refresh_view(owner.as_ref())?;
-        publish_committed(&self.event_sender, &change);
+        self.publish(&change);
         Ok(change)
     }
 
@@ -372,7 +395,7 @@ impl ProcessState {
         })? = TurnInput::Acknowledged;
         self.refresh_view(owner.as_ref())
             .map_err(event_log_corruption)?;
-        publish_committed(&self.event_sender, &change);
+        self.publish(&change);
         Ok(event)
     }
 
@@ -380,7 +403,7 @@ impl ProcessState {
         let mut owner = self.owner.lock().await;
         let change = owner.attach_mount(name, mount).await?;
         self.refresh_view(owner.as_ref())?;
-        publish_committed(&self.event_sender, &change);
+        self.publish(&change);
         Ok(change)
     }
 
@@ -388,7 +411,7 @@ impl ProcessState {
         let mut owner = self.owner.lock().await;
         let change = owner.initialize_thread_state(value).await?;
         self.refresh_view(owner.as_ref())?;
-        publish_committed(&self.event_sender, &change);
+        self.publish(&change);
         Ok(())
     }
 
@@ -396,7 +419,7 @@ impl ProcessState {
         let mut owner = self.owner.lock().await;
         let change = owner.replace_thread_state(value).await?;
         self.refresh_view(owner.as_ref())?;
-        publish_committed(&self.event_sender, &change);
+        self.publish(&change);
         Ok(())
     }
 
@@ -404,7 +427,7 @@ impl ProcessState {
         let mut owner = self.owner.lock().await;
         let change = owner.replace_ports(value).await?;
         self.refresh_view(owner.as_ref())?;
-        publish_committed(&self.event_sender, &change);
+        self.publish(&change);
         Ok(())
     }
 
@@ -576,6 +599,38 @@ trait ProcessOwner: Send + Sync {
         limit: usize,
     ) -> crate::Result<Vec<Event>>;
     async fn continues_thread_history(&self, session_id: SessionId) -> crate::Result<bool>;
+    async fn read_journal(&self, after: u64, limit: usize) -> crate::Result<Vec<JournalEntry>>;
+    async fn journal_head(&self) -> u64;
+}
+
+/// Reads a process journal without holding the journal hub, so a cursor
+/// ends once every writer handle is dropped.
+struct ProcessJournal {
+    owner: Arc<AsyncMutex<Box<dyn ProcessOwner>>>,
+    volatile: Option<Arc<Mutex<VolatileJournal>>>,
+}
+
+#[async_trait]
+impl JournalSource for ProcessJournal {
+    async fn read_journal(&self, after: u64, limit: usize) -> crate::Result<Vec<JournalEntry>> {
+        if let Some(volatile) = &self.volatile {
+            return Ok(volatile
+                .lock()
+                .map_err(|_| crate::Error::ControlUnavailable)?
+                .read(after, limit));
+        }
+        self.owner.lock().await.read_journal(after, limit).await
+    }
+
+    async fn journal_head(&self) -> crate::Result<u64> {
+        if let Some(volatile) = &self.volatile {
+            return Ok(volatile
+                .lock()
+                .map_err(|_| crate::Error::ControlUnavailable)?
+                .head());
+        }
+        Ok(self.owner.lock().await.journal_head().await)
+    }
 }
 
 struct VolatileProcess {
@@ -672,6 +727,15 @@ impl ProcessOwner for VolatileProcess {
     async fn continues_thread_history(&self, _session_id: SessionId) -> crate::Result<bool> {
         Ok(false)
     }
+
+    async fn read_journal(&self, _after: u64, _limit: usize) -> crate::Result<Vec<JournalEntry>> {
+        // Volatile journals live in the hub; see `ProcessJournal`.
+        Err(crate::Error::PersistenceUnavailable)
+    }
+
+    async fn journal_head(&self) -> u64 {
+        0
+    }
 }
 
 struct PersistedProcess<H> {
@@ -764,6 +828,14 @@ where
     async fn continues_thread_history(&self, session_id: SessionId) -> crate::Result<bool> {
         self.handle.continues_thread_history(session_id).await
     }
+
+    async fn read_journal(&self, after: u64, limit: usize) -> crate::Result<Vec<JournalEntry>> {
+        self.handle.read_journal(after, limit).await
+    }
+
+    async fn journal_head(&self) -> u64 {
+        self.handle.journal_head().await
+    }
 }
 
 impl Svit {
@@ -819,6 +891,31 @@ impl Svit {
         }
     }
 
+    /// Opens a cursor over this Svit's journal from its first retained entry.
+    ///
+    /// The journal orders every commit and canonical reasoning event of this
+    /// process. Prefer it to [`Svit::events`] and [`Svit::outbox`]: a cursor
+    /// never lags and resumes from any position.
+    pub fn journal(&self) -> Journal {
+        self.journal_after(0)
+    }
+
+    /// Opens a cursor positioned at the current end of the journal, so it
+    /// returns only entries recorded from now on.
+    pub async fn journal_tail(&self) -> SvitResult<Journal> {
+        let head = self.process.journal_source().journal_head().await?;
+        Ok(self.journal_after(head))
+    }
+
+    /// Opens a cursor that returns entries after `position`.
+    pub fn journal_after(&self, position: u64) -> Journal {
+        Journal::new(
+            self.process.journal_source(),
+            &self.process.journal,
+            position,
+        )
+    }
+
     /// Subscribes to completed turns from this process lifetime.
     pub fn outbox(&self) -> Outbox {
         Outbox {
@@ -846,14 +943,20 @@ impl Svit {
         let outbox = self.outbox_sender.clone();
         let events = self.event_sender.clone();
         let inbox_state = self.inbox_state.clone();
+        let journal = self.process.journal.clone();
+        journal.set_loop_state(LoopState::Open);
         self.task = Some(tokio::spawn(async move {
             let result = run_process_loop(reasoning, receiver, outbox).await;
             inbox_state.lock().await.accepting = false;
-            if let Err(error) = &result {
-                // THREAT[TM-INF-001]: Operational subscribers receive the same
-                // bounded diagnostic surface as other runtime callers.
-                let diagnostic = crate::error::sanitize_diagnostic(error);
-                let _ = events.send(SvitEvent::Failed(diagnostic));
+            match &result {
+                Ok(_) => journal.set_loop_state(LoopState::Stopped),
+                Err(error) => {
+                    // THREAT[TM-INF-001]: Operational subscribers receive the
+                    // same bounded diagnostic surface as other runtime callers.
+                    let diagnostic = crate::error::sanitize_diagnostic(error);
+                    journal.set_loop_state(LoopState::Failed(diagnostic.clone()));
+                    let _ = events.send(SvitEvent::Failed(diagnostic));
+                }
             }
             result
         }));
@@ -1900,13 +2003,16 @@ impl ProcessEventLog {
 impl EventLog for ProcessEventLog {
     async fn append(&self, request: EventRequest) -> Result<Event, EventLogError> {
         self.admit(&request)?;
-        if let Some(expected) = self.process.acknowledged_by(&request)? {
-            return self
-                .process
-                .append_acknowledging_input(request, expected)
-                .await;
-        }
-        self.process.event_log.append(request).await
+        let event = match self.process.acknowledged_by(&request)? {
+            Some(expected) => {
+                self.process
+                    .append_acknowledging_input(request, expected)
+                    .await?
+            }
+            None => self.process.event_log.append(request).await?,
+        };
+        self.process.journal.record_event(&event);
+        Ok(event)
     }
 
     async fn append_conditional(
@@ -1915,10 +2021,13 @@ impl EventLog for ProcessEventLog {
         expected_last_sequence: Option<i32>,
     ) -> Result<Event, EventLogError> {
         self.admit(&request)?;
-        self.process
+        let event = self
+            .process
             .event_log
             .append_conditional(request, expected_last_sequence)
-            .await
+            .await?;
+        self.process.journal.record_event(&event);
+        Ok(event)
     }
 
     fn durability(&self) -> EventDurability {
@@ -2204,7 +2313,7 @@ fn invalid_event_payload(error: crate::Error) -> EventLogError {
     }
 }
 
-fn message_from_event(event: &Event) -> Option<Message> {
+pub(crate) fn message_from_event(event: &Event) -> Option<Message> {
     match &event.data {
         EventData::InputMessage(data) => Some(data.message.clone()),
         EventData::OutputMessageCompleted(data) => Some(data.message.clone()),

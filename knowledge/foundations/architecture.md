@@ -34,7 +34,8 @@ Host application ----> Svit
                         |
                         +----> Everruns reason/act loop
                         +----> durable thread / inbox
-                        +----> transient outbox / events observers
+                        +----> journal cursor (commits + events, one order)
+                        +----> transient outbox / events observers (migrating)
                         |
                         v
                     Process ----> transaction working copy ----> commit or rollback

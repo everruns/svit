@@ -427,6 +427,16 @@ impl Change {
         }
     }
 
+    /// Rebuilds the change one stored transaction committed.
+    pub(crate) fn from_transaction(transaction: &crate::ProcessTransaction) -> Self {
+        Self {
+            version: transaction.process_version_after,
+            paths: transaction.touched_paths.clone(),
+            hashes: BTreeMap::new(),
+            mutations: transaction.mutations.clone(),
+        }
+    }
+
     /// Returns this change with its values dropped, ready to publish.
     pub fn to_notification(&self) -> Self {
         Self::notification_with_hashes(self.version, self.paths.clone(), self.hashes.clone())

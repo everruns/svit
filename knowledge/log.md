@@ -10,6 +10,7 @@
   3.1, fancy-regex 0.21, regex 1.13.2). `granit-parser` stays at 3.1.0, the
   version Everruns locks, because 3.1.1 is within the seven-day release hold.
 * **Run and simulate**: Recorded the decision in [Running and Simulating Svit](research/run-and-simulate.md): one journal cursor, recorded observations for replay and simulation, a Process/Driver/World split, and agent-first surfaces instead of a TUI-first host.
+* **Journal cursor**: `Svit::journal` reads the single journal by position (durable: the adapter's journal table; volatile: the newest 16,384 entries in memory) and wakes on a generation counter rather than carrying values on a channel. The first `svit-cli` test reproduced the old API's race (a reply arrived before the events that preceded it); the CLI now follows only the cursor. `SvitEvent` and `Outbox` remain until Lampa, the eval, and tests migrate.
 * **CLI**: Added `svit-cli` (binary `svit`), a headless JSON-lines client over the public API for sending turns and reading, writing, and executing process state. Lampa receives no new features.
 * **Dependency audit**: serde_json 1.0.157 and url 2.5.9 (with
   form_urlencoded 1.2.3) fix RUSTSEC-2026-0649, -0650, -0659 (untrusted JSON

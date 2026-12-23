@@ -28,6 +28,13 @@ All notable changes to Svit will be documented here.
 
 ### Added
 
+- Add `Svit::journal`, `journal_after`, and `journal_tail`: one resumable
+  cursor over a process's commits and canonical reasoning events in journal
+  order. It never lags, ends when the loop stops, and reports a failed loop as
+  `SvitError::LoopFailed`. `DurableProcess::read_journal` reads the same
+  entries without a running loop. `svit send` follows the journal, and
+  `svit log` prints it.
+
 - Add the `svit` command line (`svit-cli`) for running and inspecting persisted
   processes without a terminal UI. Every command prints JSON lines: `send`
   streams a turn's commits, messages, and reply; `ls`, `read`, `stat`, `write`,
