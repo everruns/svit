@@ -11,6 +11,7 @@
 //! (this CLI, a daemon, a web inspector) sees the same committed process.
 
 mod inspect;
+mod mcp;
 mod serve;
 
 use std::path::{Path, PathBuf};
@@ -37,6 +38,8 @@ commands:
   send <text>          commit a user message, run the turn, stream JSON lines
       [--model <id>] [--grant http|llm|spawn]... [--instructions <text>]
       [--secret <name>=<ENV_VAR>@<url>]  let http scripts send $ENV_VAR to <url>
+      [--mcp <name>=<command> [args]]   attach an MCP server's tools as ports
+      [--mcp-env <VAR>]...              pass $VAR to MCP servers
       [--mount <name>=<path>] [--mount-rw <name>=<path>]
       [--max-iterations <n>] [--timeout <seconds>]
       [--record <file>]    save model and HTTP responses for offline replay
@@ -107,6 +110,8 @@ struct Options {
     model: Option<String>,
     grants: Vec<String>,
     secrets: Vec<String>,
+    mcp: Vec<String>,
+    mcp_env: Vec<String>,
     instructions: Option<String>,
     mounts: Vec<(String, PathBuf, bool)>,
     max_iterations: Option<usize>,
@@ -234,6 +239,8 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             "--model" => options.model = Some(value("--model")?),
             "--grant" => options.grants.push(value("--grant")?),
             "--secret" => options.secrets.push(value("--secret")?),
+            "--mcp" => options.mcp.push(value("--mcp")?),
+            "--mcp-env" => options.mcp_env.push(value("--mcp-env")?),
             "--instructions" => options.instructions = Some(value("--instructions")?),
             "--user-model" => options.user_model = Some(value("--user-model")?),
             "--watch-instructions" => {
@@ -441,7 +448,7 @@ async fn send(
 ) -> Result<(), String> {
     let models = Models::new(options)?;
     let reasoner = models.reasoner(host, options.model.as_deref().unwrap_or(DEFAULT_MODEL))?;
-    let ports = grants(options, &reasoner, &models)?;
+    let ports = grants(options, &reasoner, &models).await?;
     let process = open(home, instance, options, true).await?;
     let pending = match process.read("/inbox").map_err(text)? {
         Some(Value::Array(items)) => items.len(),
@@ -777,7 +784,7 @@ fn http_secrets(specs: &[String], replay: bool) -> Result<HttpSecrets, String> {
 }
 
 /// Builds the explicit port grants. Svit grants nothing by default.
-fn grants(options: &Options, reasoner: &Reasoner, models: &Models) -> Result<Ports, String> {
+async fn grants(options: &Options, reasoner: &Reasoner, models: &Models) -> Result<Ports, String> {
     let names = &options.grants;
     if !options.secrets.is_empty() && !names.iter().any(|name| name == "http") {
         return Err("--secret needs --grant http".into());
@@ -795,7 +802,7 @@ fn grants(options: &Options, reasoner: &Reasoner, models: &Models) -> Result<Por
             }
         };
     }
-    Ok(ports)
+    mcp::attach(ports, &options.mcp, &options.mcp_env).await
 }
 
 fn message_json(message: &Message) -> Json {

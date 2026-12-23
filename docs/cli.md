@@ -83,6 +83,23 @@ svit send --grant http --secret github=GITHUB_TOKEN@https://api.github.com/ \
 The value is read from the environment so it stays out of arguments and shell
 history. Under `--replay` an unset variable is allowed, since nothing is sent.
 
+## MCP servers as ports
+
+`--mcp <name>=<command> [args]` starts a stdio MCP server and adds each tool it
+lists as the port `<name>.<tool>`, so scripts call it with `port-call` and
+read its schema under `/ports/<name>.<tool>`:
+
+```bash
+svit send --mcp files=my-mcp-server "List the files the files server sees."
+```
+
+The server starts with an empty environment apart from `PATH`, `HOME`, `LANG`,
+and `TMPDIR`; pass anything else it needs by name with `--mcp-env <VAR>`, so
+model keys stay with `svit`. Only the tools listed at start become ports. A
+tool runs outside the process transaction like any port, with a 60 second
+timeout and a 4 MiB response limit. The command is split on whitespace; use a
+wrapper script for arguments with spaces.
+
 ## Serving to an agent
 
 `svit serve` keeps one instance running and speaks MCP (JSON-RPC, one message

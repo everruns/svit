@@ -339,3 +339,56 @@ async fn secrets_come_from_the_environment_and_need_the_http_grant() {
     assert!(text.contains("Secret `path` is usable only under https://api.github.com/"));
     assert!(!text.contains(&std::env::var("PATH").unwrap()));
 }
+
+#[tokio::test]
+async fn an_mcp_server_attached_with_mcp_becomes_ports_tm_cap_010() {
+    let home = tempfile::tempdir().unwrap();
+    let peer_home = tempfile::tempdir().unwrap();
+    let script = r#"
+        (define (main input)
+          (do
+            (port-call "peer.write" (value-map "path" "/memory/note" "value" input))
+            (port-call "peer.read" (value-map "path" "/memory/note"))))
+    "#;
+    let scripted = host(
+        home.path(),
+        vec![
+            tool_call("read", json!({"path": "/ports/peer.read"})),
+            tool_call(
+                "exec",
+                json!({"source": script, "input": "from the parent"}),
+            ),
+            SimTurn::Assistant("done".into()),
+        ],
+    );
+    // Another svit serves as the MCP server. It is started with a cleared
+    // environment, so its placeholder key is set through `env`.
+    let peer = format!(
+        "peer=env OPENAI_API_KEY=placeholder {} --home {} serve",
+        env!("CARGO_BIN_EXE_svit"),
+        peer_home.path().display()
+    );
+
+    let output = lines(&scripted, &["send", "use the peer", "--mcp", &peer])
+        .await
+        .unwrap();
+    let text = serde_json::to_string(&output).unwrap();
+    assert!(text.contains("Runs in the MCP server `peer`"), "{text}");
+    assert!(
+        text.contains(r#""output":{"path":"/memory/note","value":"from the parent""#),
+        "{text}"
+    );
+
+    let error = lines(&scripted, &["send", "x", "--mcp", "peer"]).await;
+    assert!(error.unwrap_err().starts_with("--mcp expects"));
+    let error = lines(
+        &scripted,
+        &["send", "x", "--mcp", "peer=/nonexistent/server"],
+    )
+    .await;
+    assert!(
+        error
+            .unwrap_err()
+            .starts_with("cannot start MCP server peer")
+    );
+}

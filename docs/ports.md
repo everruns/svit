@@ -74,6 +74,13 @@ integration in Lisp and call it in the next turn, with no Rust rebuild and no
 access to the token. The flow is tested in
 [`http_secrets.rs`](../crates/svit/tests/http_secrets.rs).
 
+## MCP servers
+
+The `svit` CLI can attach a stdio MCP server with `--mcp <name>=<command>`;
+each listed tool becomes the port `<name>.<tool>` with the tool's input
+schema. See [the CLI guide](cli.md#mcp-servers-as-ports). Embedding hosts can
+do the same with a custom `Port` per tool.
+
 ## Calling a port
 
 Svit Lisp calls an installed port with `port-call`, passing one explicit value:
