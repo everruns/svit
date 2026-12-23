@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use mira::{ErrorKind, RunCx, Sample, Subject, Transcript};
 use serde_json::{Value as Json, json};
-use svit::{Message, MessageRole, Ports, Reasoner, Svit, SvitEvent};
+use svit::{Message, MessageRole, Ports, Reasoner, Svit, SvitError};
 
 use crate::human::UserSimulator;
 use crate::llm::Llm;
@@ -103,8 +103,7 @@ async fn run_case(sample: &Sample, cx: &RunCx) -> Result<Transcript, CaseError> 
         .map_err(|e| infra(e.to_string()))?;
 
     let inbox = svit.inbox();
-    let mut outbox = svit.outbox();
-    let mut events = svit.events();
+    let mut journal = svit.journal();
     svit.start().map_err(|e| infra(e.to_string()))?;
 
     let mut conversation: Vec<(String, String)> = Vec::new();
@@ -123,7 +122,7 @@ async fn run_case(sample: &Sample, cx: &RunCx) -> Result<Transcript, CaseError> 
             ));
             break;
         }
-        let reply = match await_reply(&mut outbox, &mut events, turn_timeout).await {
+        let reply = match await_reply(&mut journal, turn_timeout).await {
             Ok(reply) => reply,
             Err(error) => {
                 failure = Some(error);
@@ -220,28 +219,16 @@ async fn run_case(sample: &Sample, cx: &RunCx) -> Result<Transcript, CaseError> 
 }
 
 /// Waits for the agent's reply to the latest inbox message.
-async fn await_reply(
-    outbox: &mut svit::Outbox,
-    events: &mut svit::Events,
-    timeout: Duration,
-) -> Result<String, CaseError> {
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        tokio::select! {
-            message = outbox.recv() => match message {
-                Ok(message) => return Ok(message.text().unwrap_or_default().to_owned()),
-                Err(svit::ObserveError::Lagged(_)) => continue,
-                Err(error) => return Err((ErrorKind::Subject, format!("outbox closed: {error}"))),
-            },
-            event = events.recv() => match event {
-                Ok(SvitEvent::Failed(diagnostic)) => return Err(classify(diagnostic)),
-                Ok(_) | Err(svit::ObserveError::Lagged(_)) => continue,
-                Err(error) => return Err((ErrorKind::Subject, format!("events closed: {error}"))),
-            },
-            _ = tokio::time::sleep_until(deadline) => {
-                return Err((ErrorKind::Subject, format!("agent did not reply within {}s", timeout.as_secs())));
-            }
-        }
+async fn await_reply(journal: &mut svit::Journal, timeout: Duration) -> Result<String, CaseError> {
+    match tokio::time::timeout(timeout, journal.next_reply()).await {
+        Ok(Ok(Some(message))) => Ok(message.text().unwrap_or_default().to_owned()),
+        Ok(Ok(None)) => Err((ErrorKind::Subject, "agent stopped before replying".into())),
+        Ok(Err(SvitError::LoopFailed(diagnostic))) => Err(classify(diagnostic)),
+        Ok(Err(error)) => Err((ErrorKind::Subject, format!("journal failed: {error}"))),
+        Err(_) => Err((
+            ErrorKind::Subject,
+            format!("agent did not reply within {}s", timeout.as_secs()),
+        )),
     }
 }
 

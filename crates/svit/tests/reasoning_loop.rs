@@ -9,9 +9,8 @@ use everruns_test_support::{
 use serde_json::json;
 use svit::{
     Change, ContentPart, HttpAllowlist, HttpRequest, HttpResponse, HttpTransport,
-    HttpTransportError, Limits, Message, MessageRole, ObserveError, Port, PortContext,
-    PortDescriptor, PortExtension, PortResult, Ports, Process, Reasoner, Script, Svit, SvitError,
-    SvitEvent, Value, value,
+    HttpTransportError, Limits, Message, MessageRole, Port, PortContext, PortDescriptor,
+    PortExtension, PortResult, Ports, Process, Reasoner, Script, Svit, SvitError, Value, value,
 };
 #[cfg(feature = "persistence-turso")]
 use svit::{TransactionQuery, TursoProcessStore};
@@ -241,7 +240,7 @@ async fn svit_builder_combines_process_definition_and_blocking_inbox_loop() {
         .unwrap();
 
     let inbox = svit.inbox();
-    let mut outbox = svit.outbox();
+    let mut journal = svit.journal();
     svit.start().unwrap();
     assert_eq!(svit.read("/memory/status").unwrap(), Some(value!("idle")));
     inbox
@@ -249,7 +248,7 @@ async fn svit_builder_combines_process_definition_and_blocking_inbox_loop() {
         .await
         .unwrap();
     svit.block().await.unwrap();
-    let result = outbox.recv().await.unwrap();
+    let result = journal.next_reply().await.unwrap().unwrap();
 
     assert_eq!(result.role, MessageRole::Agent);
     assert_eq!(result.content, vec![ContentPart::text("work complete")]);
@@ -281,14 +280,14 @@ async fn svit_uses_the_everruns_iteration_default() {
         .await
         .unwrap();
     let inbox = svit.inbox();
-    let mut outbox = svit.outbox();
+    let mut journal = svit.journal();
 
     svit.start().unwrap();
     inbox.send(Message::user("finish the task")).await.unwrap();
     svit.block().await.unwrap();
 
     assert_eq!(
-        outbox.recv().await.unwrap().text(),
+        journal.next_reply().await.unwrap().unwrap().text(),
         Some("finished after discovery")
     );
     assert_eq!(svit.read("/inbox").unwrap(), Some(value!([])));
@@ -307,14 +306,17 @@ async fn iteration_limit_does_not_publish_a_tool_call_as_a_completed_turn() {
         .await
         .unwrap();
     let inbox = svit.inbox();
-    let mut outbox = svit.outbox();
+    let mut journal = svit.journal();
 
     svit.start().unwrap();
     inbox.send(Message::user("finish the task")).await.unwrap();
     let error = svit.block().await.unwrap_err();
 
     assert!(error.to_string().contains("maximum reason/act iterations"));
-    assert!(matches!(outbox.try_recv(), Err(ObserveError::Empty)));
+    assert!(matches!(
+        journal.next_reply().await,
+        Err(svit::SvitError::LoopFailed(_))
+    ));
     let queued = svit.read("/inbox").unwrap().unwrap().to_json();
     assert_eq!(queued.as_array().unwrap().len(), 1);
 }
@@ -516,15 +518,14 @@ async fn explicit_http_registration_exposes_only_http() {
 
 #[tokio::test]
 async fn svit_commit_notifications_are_observed_through_the_contract() {
-    async fn next_commit(events: &mut svit::Events) -> Change {
-        loop {
-            match events.recv().await.unwrap() {
-                SvitEvent::Committed(change) => return change,
-                SvitEvent::CanonicalEvent(_) => {}
-                SvitEvent::Message(_) => {}
-                SvitEvent::Failed(error) => panic!("Svit failed: {error}"),
+    async fn commits(journal: &mut svit::Journal) -> Vec<Change> {
+        let mut changes = Vec::new();
+        while let Some(entry) = journal.next().await.unwrap() {
+            if let Some(change) = entry.change() {
+                changes.push(change.clone());
             }
         }
+        changes
     }
 
     let mut svit = Svit::builder("svit://local/state-events")
@@ -534,22 +535,21 @@ async fn svit_commit_notifications_are_observed_through_the_contract() {
         .await
         .unwrap();
     let inbox = svit.inbox();
-    let mut events = svit.events();
-    let mut second_events = svit.events();
-    let mut outbox = svit.outbox();
-    assert!(matches!(events.try_recv(), Err(ObserveError::Empty)));
-    assert!(matches!(outbox.try_recv(), Err(ObserveError::Empty)));
+    let mut first = svit.journal_tail().await.unwrap();
+    let mut second = svit.journal_tail().await.unwrap();
 
     svit.start().unwrap();
     inbox.send(Message::user("run")).await.unwrap();
-    next_commit(&mut events).await;
-    next_commit(&mut second_events).await;
-    outbox.recv().await.unwrap();
-    let completed = next_commit(&mut events).await;
-    next_commit(&mut second_events).await;
+    drop(inbox);
     svit.block().await.unwrap();
 
-    assert!(completed.touches("/inbox"));
+    // Independent cursors observe the same commits in the same order: the
+    // enqueue, then the acknowledgement that completes the turn.
+    let first = commits(&mut first).await;
+    let second = commits(&mut second).await;
+    assert_eq!(first, second);
+    assert!(first.first().unwrap().touches("/inbox"));
+    assert!(first.last().unwrap().touches("/inbox"));
     let (root, version) = svit.read_versioned("/").unwrap();
     assert_eq!(root, svit.read("/").unwrap());
     assert_eq!(version, svit.version().unwrap());
@@ -564,15 +564,16 @@ async fn canonical_events_are_observed_without_materializing_thread_history() {
         .await
         .unwrap();
     let inbox = svit.inbox();
-    let mut events = svit.events();
+    let mut journal = svit.journal();
 
     svit.start().unwrap();
     inbox.send(Message::user("run")).await.unwrap();
     let observed = loop {
-        if let SvitEvent::CanonicalEvent(event) = events.recv().await.unwrap()
+        let entry = journal.next().await.unwrap().unwrap();
+        if let Some(event) = entry.event()
             && event.event_type == "input.message"
         {
-            break event;
+            break event.clone();
         }
     };
     svit.block().await.unwrap();
@@ -605,19 +606,18 @@ async fn reasoning_tool_commits_are_observed_through_the_contract() {
         .await
         .unwrap();
     let inbox = svit.inbox();
-    let mut outbox = svit.outbox();
-    let mut events = svit.events();
+    let mut journal = svit.journal();
 
     svit.start().unwrap();
     inbox.send(Message::user("remember this")).await.unwrap();
-    outbox.recv().await.unwrap();
-    let changes = std::iter::from_fn(|| events.try_recv().ok())
-        .filter_map(|event| match event {
-            SvitEvent::Committed(change) => Some(change),
-            SvitEvent::CanonicalEvent(_) | SvitEvent::Message(_) | SvitEvent::Failed(_) => None,
-        })
-        .collect::<Vec<_>>();
+    drop(inbox);
     svit.block().await.unwrap();
+    let mut changes = Vec::new();
+    while let Some(entry) = journal.next().await.unwrap() {
+        if let Some(change) = entry.change() {
+            changes.push(change.clone());
+        }
+    }
 
     assert!(
         changes
@@ -638,16 +638,22 @@ async fn started_svit_processes_inbox_messages_in_commit_order() {
         .await
         .unwrap();
     let inbox = svit.inbox();
-    let mut outbox = svit.outbox();
+    let mut journal = svit.journal();
 
     svit.start().unwrap();
     inbox.send(Message::user("first question")).await.unwrap();
-    assert_eq!(outbox.recv().await.unwrap().text(), Some("first answer"));
+    assert_eq!(
+        journal.next_reply().await.unwrap().unwrap().text(),
+        Some("first answer")
+    );
 
     // The process remains live after a completed turn. A message committed
     // while it is waiting becomes the next turn without restarting the loop.
     inbox.send(Message::user("second question")).await.unwrap();
-    assert_eq!(outbox.recv().await.unwrap().text(), Some("second answer"));
+    assert_eq!(
+        journal.next_reply().await.unwrap().unwrap().text(),
+        Some("second answer")
+    );
 
     svit.block().await.unwrap();
     assert_eq!(svit.messages().unwrap().len(), 4);
@@ -983,15 +989,18 @@ async fn reasoning_event_growth_fails_closed_at_the_process_limit() {
         .unwrap();
 
     let inbox = agent.inbox();
-    let mut events = agent.events();
+    let mut journal = agent.journal();
     agent.start().unwrap();
     inbox
         .send(Message::user("produce too much output"))
         .await
         .unwrap();
     let reported = loop {
-        if let SvitEvent::Failed(error) = events.recv().await.unwrap() {
-            break error;
+        match journal.next().await {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the loop must fail"),
+            Err(svit::SvitError::LoopFailed(error)) => break error,
+            Err(error) => panic!("unexpected error: {error}"),
         }
     };
     let error = agent.block().await.unwrap_err();

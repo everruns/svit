@@ -17,6 +17,13 @@ All notable changes to Svit will be documented here.
   Everruns framework dependency to remove unmaintained serde_yaml/unsafe-libyaml
   from skill and agent-package parsing without adding advisory exceptions.
 
+### Removed
+
+- Remove `Svit::events`, `Svit::outbox`, `SvitEvent`, `Events`, `Outbox`, and
+  `ObserveError`. Read the journal instead: its order puts a reply after the
+  commits that produced it, and a cursor never lags. Lampa, spawned children,
+  and the personal-agent eval now follow the journal.
+
 ### Changed
 
 - Advance the Everruns `main` lock to `10d1b8c9` (0.55.0).
@@ -27,6 +34,9 @@ All notable changes to Svit will be documented here.
   Explicit model selections and recorded evaluation baselines are unchanged.
 
 ### Added
+
+- Add `Journal::next_reply` (the final agent message of the next answered
+  turn) and `Journal::ready` (entries already recorded, without waiting).
 
 - Add `Svit::journal`, `journal_after`, and `journal_tail`: one resumable
   cursor over a process's commits and canonical reasoning events in journal

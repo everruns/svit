@@ -121,7 +121,7 @@ impl Port for SpawnPort {
             Err(_) => return self.fail(&child_id, "child construction failed"),
         };
         let inbox = child.inbox();
-        let mut outbox = child.outbox();
+        let mut journal = child.journal();
         if child.start().is_err() || inbox.send(Message::user(task.to_owned())).await.is_err() {
             return self.fail(&child_id, "child start failed");
         }
@@ -129,9 +129,9 @@ impl Port for SpawnPort {
         if child.block().await.is_err() {
             return self.fail(&child_id, "child turn failed");
         }
-        let response = match outbox.try_recv() {
-            Ok(response) => response,
-            Err(_) => return self.fail(&child_id, "child produced no response"),
+        let response = match journal.next_reply().await {
+            Ok(Some(response)) => response,
+            _ => return self.fail(&child_id, "child produced no response"),
         };
         let snapshot = match child.snapshot() {
             Ok(snapshot) => snapshot,

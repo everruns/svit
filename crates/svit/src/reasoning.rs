@@ -14,8 +14,8 @@ use everruns_contracts::{AgentLoopError, DriverRegistry, ToolResultImage};
 use everruns_core::events::{Event, EventData, EventRequest, ToolCompletedData};
 use everruns_core::host::{
     EventDurability, EventLog, EventLogError, EventPage, EventReadLimit, EventReadRequest,
-    EventReader, EventSink, EventSinkError, HostBackends, HostComposition, InProcessRuntime,
-    InProcessRuntimeBuilder, TurnResult, TurnStopReason,
+    EventReader, HostBackends, HostComposition, InProcessRuntime, InProcessRuntimeBuilder,
+    TurnResult, TurnStopReason,
 };
 use everruns_core::message_retriever::InputMessage;
 use everruns_core::tools::{Tool, ToolExecutionResult};
@@ -23,7 +23,7 @@ use everruns_core::{CompactionCheckpointStore, ContentPart};
 use everruns_core::{RuntimeMessage as Message, RuntimeMessageRole as MessageRole};
 use serde_json::{Value as JsonValue, json};
 use thiserror::Error;
-use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::journal::{
@@ -96,20 +96,6 @@ pub enum SvitError {
     LoopFailed(String),
 }
 
-/// Failure while observing a transient Svit stream.
-#[derive(Clone, Debug, Error, PartialEq, Eq)]
-pub enum ObserveError {
-    /// No observation is currently available without waiting.
-    #[error("no Svit observation is available")]
-    Empty,
-    /// The observed Svit instance closed this stream.
-    #[error("Svit observation stream is closed")]
-    Closed,
-    /// The observer fell behind and missed committed observations.
-    #[error("Svit observer missed {0} observations")]
-    Lagged(u64),
-}
-
 impl From<AgentLoopError> for SvitError {
     fn from(error: AgentLoopError) -> Self {
         Self::Reasoning(error.to_string())
@@ -119,32 +105,6 @@ impl From<AgentLoopError> for SvitError {
 /// Result returned by the runnable Svit API.
 pub type SvitResult<T> = std::result::Result<T, SvitError>;
 
-/// Operational event published by a running Svit instance.
-#[derive(Clone, Debug)]
-pub enum SvitEvent {
-    /// Process state changed through a committed host or reasoning transition.
-    ///
-    /// `changed` lists the canonical paths the transition touched, so an
-    /// observer re-reads exactly what went stale instead of everything. It is
-    /// still not a state-bearing event: hosts read owned values back through
-    /// [`Svit::read`] rather than retaining the mutable process tree.
-    ///
-    /// Mount nodes are covered only when this process wrote them. Nothing
-    /// reports an external change to a mounted source, so a client caching
-    /// mount content can still be stale (`L-045`).
-    Committed(Change),
-    /// One canonical reasoning event appended to this Svit's paged history.
-    ///
-    /// This is an observation, not a node in the process memory tree. Hosts
-    /// can retain a bounded presentation window or retrieve one through
-    /// [`Svit::recent_events`].
-    CanonicalEvent(Box<Event>),
-    /// One message projected from a newly committed canonical reasoning event.
-    Message(Box<Message>),
-    /// The independently running process loop stopped with a sanitized failure.
-    Failed(String),
-}
-
 /// One configured, independently running Svit process.
 pub struct Svit {
     reasoning: Option<ReasoningLoop>,
@@ -153,9 +113,7 @@ pub struct Svit {
     inbox_state: Arc<AsyncMutex<InboxState>>,
     command_sender: mpsc::UnboundedSender<RuntimeCommand>,
     command_receiver: Option<mpsc::UnboundedReceiver<RuntimeCommand>>,
-    outbox_sender: broadcast::Sender<Message>,
     ports: Option<Ports>,
-    event_sender: broadcast::Sender<SvitEvent>,
     task: Option<JoinHandle<SvitResult<ReasoningLoop>>>,
 }
 
@@ -165,16 +123,6 @@ pub struct Inbox {
     process: ProcessState,
     state: Arc<AsyncMutex<InboxState>>,
     command_sender: mpsc::UnboundedSender<RuntimeCommand>,
-}
-
-/// Observer for completed messages emitted by one Svit instance.
-pub struct Outbox {
-    receiver: broadcast::Receiver<Message>,
-}
-
-/// Observer for operational events emitted by one Svit instance.
-pub struct Events {
-    receiver: broadcast::Receiver<SvitEvent>,
 }
 
 struct InboxState {
@@ -191,7 +139,6 @@ enum RuntimeCommand {
 struct ProcessState {
     view: Arc<Mutex<Process>>,
     owner: Arc<AsyncMutex<Box<dyn ProcessOwner>>>,
-    event_sender: broadcast::Sender<SvitEvent>,
     event_log: Arc<dyn EventLog>,
     compaction_checkpoints: Arc<dyn CompactionCheckpointStore>,
     thread_retention: Arc<dyn ThreadHistoryRetention>,
@@ -211,26 +158,9 @@ enum TurnInput {
     Acknowledged,
 }
 
-struct SvitEventSink {
-    sender: broadcast::Sender<SvitEvent>,
-}
-
-impl EventSink for SvitEventSink {
-    fn try_send(&self, event: Event) -> Result<(), EventSinkError> {
-        let _ = self
-            .sender
-            .send(SvitEvent::CanonicalEvent(Box::new(event.clone())));
-        if let Some(message) = message_from_event(&event) {
-            let _ = self.sender.send(SvitEvent::Message(Box::new(message)));
-        }
-        Ok(())
-    }
-}
-
 impl ProcessState {
     fn volatile(process: Process) -> Self {
         let view = Arc::new(Mutex::new(process.clone()));
-        let (event_sender, _) = broadcast::channel(64);
         // The volatile log owns its compaction checkpoints so a volatile Svit
         // can reclaim canonical history under the same retention rules as a
         // durable one instead of growing for its whole lifetime.
@@ -239,7 +169,6 @@ impl ProcessState {
         Self {
             view,
             owner: Arc::new(AsyncMutex::new(Box::new(VolatileProcess { process }))),
-            event_sender,
             thread_retention: event_log.clone(),
             event_log,
             compaction_checkpoints,
@@ -254,11 +183,9 @@ impl ProcessState {
         let event_log = handle.event_log();
         let compaction_checkpoints = handle.compaction_checkpoint_store();
         let thread_retention = handle.thread_history_retention();
-        let (event_sender, _) = broadcast::channel(64);
         Ok(Self {
             view: Arc::new(Mutex::new(process)),
             owner: Arc::new(AsyncMutex::new(Box::new(PersistedProcess { handle }))),
-            event_sender,
             event_log,
             compaction_checkpoints,
             thread_retention,
@@ -275,7 +202,6 @@ impl ProcessState {
     /// Records a committed change in the journal, then notifies observers.
     fn publish(&self, change: &Change) {
         self.journal.record_commit(change);
-        publish_committed(&self.event_sender, change);
     }
 
     fn journal_source(&self) -> Arc<dyn JournalSource> {
@@ -283,10 +209,6 @@ impl ProcessState {
             owner: self.owner.clone(),
             volatile: self.journal.volatile(),
         })
-    }
-
-    fn event_sender(&self) -> broadcast::Sender<SvitEvent> {
-        self.event_sender.clone()
     }
 
     async fn write(&self, path: &str, value: Value) -> crate::Result<Change> {
@@ -866,8 +788,6 @@ impl Svit {
         let session_id = reasoning.session_id;
         let ports = reasoning.ports.clone();
         let (command_sender, command_receiver) = mpsc::unbounded_channel();
-        let (outbox_sender, _) = broadcast::channel(64);
-        let event_sender = process.event_sender();
         Self {
             reasoning: Some(reasoning),
             process,
@@ -875,9 +795,7 @@ impl Svit {
             inbox_state: Arc::new(AsyncMutex::new(InboxState { accepting: true })),
             command_sender,
             command_receiver: Some(command_receiver),
-            outbox_sender,
             ports,
-            event_sender,
             task: None,
         }
     }
@@ -894,8 +812,7 @@ impl Svit {
     /// Opens a cursor over this Svit's journal from its first retained entry.
     ///
     /// The journal orders every commit and canonical reasoning event of this
-    /// process. Prefer it to [`Svit::events`] and [`Svit::outbox`]: a cursor
-    /// never lags and resumes from any position.
+    /// process. A cursor never lags and resumes from any position.
     pub fn journal(&self) -> Journal {
         self.journal_after(0)
     }
@@ -916,20 +833,6 @@ impl Svit {
         )
     }
 
-    /// Subscribes to completed turns from this process lifetime.
-    pub fn outbox(&self) -> Outbox {
-        Outbox {
-            receiver: self.outbox_sender.subscribe(),
-        }
-    }
-
-    /// Subscribes to commit notifications and sanitized terminal failures.
-    pub fn events(&self) -> Events {
-        Events {
-            receiver: self.event_sender.subscribe(),
-        }
-    }
-
     /// Starts the Everruns loop as an independent Tokio task.
     pub fn start(&mut self) -> SvitResult<()> {
         if self.task.is_some() || self.command_receiver.is_none() {
@@ -940,13 +843,11 @@ impl Svit {
             .command_receiver
             .take()
             .ok_or(SvitError::AlreadyStarted)?;
-        let outbox = self.outbox_sender.clone();
-        let events = self.event_sender.clone();
         let inbox_state = self.inbox_state.clone();
         let journal = self.process.journal.clone();
         journal.set_loop_state(LoopState::Open);
         self.task = Some(tokio::spawn(async move {
-            let result = run_process_loop(reasoning, receiver, outbox).await;
+            let result = run_process_loop(reasoning, receiver).await;
             inbox_state.lock().await.accepting = false;
             match &result {
                 Ok(_) => journal.set_loop_state(LoopState::Stopped),
@@ -954,8 +855,7 @@ impl Svit {
                     // THREAT[TM-INF-001]: Operational subscribers receive the
                     // same bounded diagnostic surface as other runtime callers.
                     let diagnostic = crate::error::sanitize_diagnostic(error);
-                    journal.set_loop_state(LoopState::Failed(diagnostic.clone()));
-                    let _ = events.send(SvitEvent::Failed(diagnostic));
+                    journal.set_loop_state(LoopState::Failed(diagnostic));
                 }
             }
             result
@@ -1207,49 +1107,6 @@ impl Svit {
     }
 }
 
-impl Outbox {
-    /// Waits for the next completed message.
-    pub async fn recv(&mut self) -> Result<Message, ObserveError> {
-        self.receiver.recv().await.map_err(ObserveError::from)
-    }
-
-    /// Receives the next completed message without waiting.
-    pub fn try_recv(&mut self) -> Result<Message, ObserveError> {
-        self.receiver.try_recv().map_err(ObserveError::from)
-    }
-}
-
-impl Events {
-    /// Waits for the next operational event.
-    pub async fn recv(&mut self) -> Result<SvitEvent, ObserveError> {
-        self.receiver.recv().await.map_err(ObserveError::from)
-    }
-
-    /// Receives the next operational event without waiting.
-    pub fn try_recv(&mut self) -> Result<SvitEvent, ObserveError> {
-        self.receiver.try_recv().map_err(ObserveError::from)
-    }
-}
-
-impl From<broadcast::error::RecvError> for ObserveError {
-    fn from(error: broadcast::error::RecvError) -> Self {
-        match error {
-            broadcast::error::RecvError::Closed => Self::Closed,
-            broadcast::error::RecvError::Lagged(count) => Self::Lagged(count),
-        }
-    }
-}
-
-impl From<broadcast::error::TryRecvError> for ObserveError {
-    fn from(error: broadcast::error::TryRecvError) -> Self {
-        match error {
-            broadcast::error::TryRecvError::Empty => Self::Empty,
-            broadcast::error::TryRecvError::Closed => Self::Closed,
-            broadcast::error::TryRecvError::Lagged(count) => Self::Lagged(count),
-        }
-    }
-}
-
 impl Inbox {
     /// Atomically commits one message, then wakes the process loop.
     pub async fn send(&self, message: Message) -> SvitResult<()> {
@@ -1272,7 +1129,6 @@ impl Inbox {
 async fn run_process_loop(
     mut reasoning: ReasoningLoop,
     mut commands: mpsc::UnboundedReceiver<RuntimeCommand>,
-    outbox: broadcast::Sender<Message>,
 ) -> SvitResult<ReasoningLoop> {
     loop {
         let next = {
@@ -1290,16 +1146,16 @@ async fn run_process_loop(
             let outcome = reasoning.run(message).await;
             let acknowledged = reasoning.process().finish_turn_input()?;
             outcome?;
-            let response = reasoning
+            // A turn must end with an agent answer before its input is
+            // acknowledged; otherwise the input stays queued for recovery.
+            reasoning
                 .messages()
                 .last()
                 .filter(|message| message.role == MessageRole::Agent)
-                .cloned()
                 .ok_or(SvitError::MissingOutboxMessage)?;
             if !acknowledged {
                 reasoning.process().acknowledge_inbox(&value).await?;
             }
-            let _ = outbox.send(response);
             continue;
         }
 
@@ -1313,10 +1169,6 @@ async fn run_process_loop(
 /// Projects one activation as the change its commit published.
 fn activation_change(activation: &Activation) -> Change {
     Change::notification(activation.version, activation.changed.clone())
-}
-
-fn publish_committed(events: &broadcast::Sender<SvitEvent>, change: &Change) {
-    let _ = events.send(SvitEvent::Committed(change.to_notification()));
 }
 
 /// Loop configuration for a restored or forked process.
@@ -1603,9 +1455,6 @@ impl ReasoningLoopBuilder {
         )?);
         let backends = HostBackends::in_memory()
             .with_event_log(event_log)
-            .with_event_sink(Arc::new(SvitEventSink {
-                sender: process.event_sender(),
-            }))
             .with_compaction_checkpoint_store(process.compaction_checkpoints.clone());
         let mut drivers = DriverRegistry::new();
         drivers.register_provider(provider)?;

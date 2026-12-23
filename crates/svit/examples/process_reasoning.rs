@@ -43,16 +43,16 @@ async fn main() -> SvitResult<()> {
         .await?;
 
     let inbox = svit.inbox();
-    let mut outbox = svit.outbox();
+    let mut journal = svit.journal();
 
     svit.start()?;
     inbox
         .send(Message::user("Remember that the release color is blue."))
         .await?;
-    let result = outbox
-        .recv()
-        .await
-        .expect("the subscribed outbox receives the completed turn");
+    let result = journal
+        .next_reply()
+        .await?
+        .expect("the journal records the answered turn");
     drop(inbox);
     svit.block().await?;
 

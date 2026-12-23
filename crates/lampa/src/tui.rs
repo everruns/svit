@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use svit::{
-    Change, ContentPart, Events, Inbox, Message, MessageRole, Outbox, ReasoningContentPart, Svit,
-    SvitEvent, Value,
+    Change, ContentPart, Inbox, Journal, JournalRecord, Message, MessageRole, ReasoningContentPart,
+    Svit, SvitError, Value,
 };
 #[cfg(test)]
 use tuika::buffer::Buffer;
@@ -1120,11 +1120,13 @@ pub async fn run(mut svit: Svit, model: String) -> Result<(), String> {
         app.push_message(message);
     }
     let inbox = svit.inbox();
-    let mut events = svit.events();
-    let mut outbox = svit.outbox();
+    let mut journal = svit
+        .journal_tail()
+        .await
+        .map_err(|error| error.to_string())?;
     svit.start().map_err(|error| error.to_string())?;
 
-    let ui_result = run_terminal(&mut app, &svit, &inbox, &mut events, &mut outbox).await;
+    let ui_result = run_terminal(&mut app, &svit, &inbox, &mut journal).await;
     let block_result = svit.block().await.map_err(|error| error.to_string());
     if ui_result.is_ok() && block_result.is_ok() {
         print_centered_ukraine_banner();
@@ -1156,8 +1158,8 @@ struct LampaFrameSource<'a> {
     app: &'a mut App,
     svit: &'a Svit,
     inbox: &'a Inbox,
-    events: &'a mut Events,
-    outbox: &'a mut Outbox,
+    journal: &'a mut Journal,
+    loop_failed: bool,
     theme: &'a Theme,
     probes: &'a UiProbes,
     area: Rect,
@@ -1165,29 +1167,34 @@ struct LampaFrameSource<'a> {
 
 impl AsyncFrameSource for LampaFrameSource<'_> {
     async fn update(&mut self, signal: Signal) -> UpdateResult {
-        if matches!(signal, Signal::Tick) {
-            while let Ok(event) = self.events.try_recv() {
-                match event {
-                    SvitEvent::Committed(change) => {
-                        self.app.refresh_process(&change);
+        if matches!(signal, Signal::Tick) && !self.loop_failed {
+            // One journal cursor in order: commits refresh the tree, events
+            // feed the timeline, and an answered turn ends the busy state.
+            match self.journal.ready().await {
+                Ok(entries) => {
+                    for entry in entries {
+                        if let Some(message) = entry.message() {
+                            self.app.push_message(message);
+                        }
+                        match &entry.record {
+                            JournalRecord::Commit(change) => self.app.refresh_process(change),
+                            JournalRecord::Event(event) => {
+                                self.app.push_thread_event(serialized_value(
+                                    serde_json::to_value(&**event).expect("Svit events serialize"),
+                                ));
+                            }
+                            _ => {}
+                        }
+                        if entry.answers_turn() {
+                            self.app.finish_turn();
+                        }
                     }
-                    SvitEvent::CanonicalEvent(event) => {
-                        self.app.push_thread_event(serialized_value(
-                            serde_json::to_value(&*event).expect("Svit events serialize"),
-                        ))
-                    }
-                    SvitEvent::Message(message) => {
-                        self.app.push_message(*message);
-                    }
-                    SvitEvent::Failed(error) => self.app.push_error(error),
                 }
-            }
-            let mut completed = false;
-            while self.outbox.try_recv().is_ok() {
-                completed = true;
-            }
-            if completed {
-                self.app.finish_turn();
+                Err(SvitError::LoopFailed(error)) => {
+                    self.loop_failed = true;
+                    self.app.push_error(error);
+                }
+                Err(error) => self.app.push_error(error.to_string()),
             }
         }
 
@@ -1233,8 +1240,7 @@ async fn run_terminal(
     app: &mut App,
     svit: &Svit,
     inbox: &Inbox,
-    events: &mut Events,
-    outbox: &mut Outbox,
+    journal: &mut Journal,
 ) -> Result<(), String> {
     let theme = lampa_theme();
     let probes = UiProbes::default();
@@ -1248,8 +1254,8 @@ async fn run_terminal(
         app,
         svit,
         inbox,
-        events,
-        outbox,
+        journal,
+        loop_failed: false,
         theme: &theme,
         probes: &probes,
         area: Rect::new(0, 0, width, height),
@@ -2694,7 +2700,7 @@ mod tests {
             .build()
             .await
             .unwrap();
-        let mut events = svit.events();
+        let mut journal = svit.journal_tail().await.unwrap();
 
         let mut app = App::new(MemoryView::version(&svit), "test".into());
         app.tree.expand("/mounts".into());
@@ -2709,10 +2715,12 @@ mod tests {
         assert_eq!(change.paths(), ["/memory/count".to_owned()]);
         assert_eq!(change.version(), committed_before + 1);
 
-        let SvitEvent::Committed(published) = events.try_recv().unwrap() else {
-            panic!("a committed write publishes a change");
-        };
-        app.refresh_process(&published);
+        let entries = journal.ready().await.unwrap();
+        let published = entries
+            .iter()
+            .find_map(|entry| entry.change())
+            .expect("a committed write is journaled");
+        app.refresh_process(published);
 
         // The mounted directory the operator has open survives the commit.
         assert_eq!(app.nodes.children("/mounts/files").len(), 2);

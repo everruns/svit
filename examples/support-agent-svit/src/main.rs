@@ -31,12 +31,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     let inbox = svit.inbox();
-    let mut outbox = svit.outbox();
+    let mut journal = svit.journal();
 
     svit.start()?;
     inbox.send(Message::user(QUESTION)).await?;
 
-    let turn = outbox.recv().await?;
+    let turn = journal
+        .next_reply()
+        .await?
+        .ok_or("the agent stopped before answering")?;
     let answer = turn.text().unwrap_or_default();
     assert!(!answer.is_empty());
 

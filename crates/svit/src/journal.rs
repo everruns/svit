@@ -13,10 +13,11 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use everruns_core::events::{Event, EventData};
+use everruns_core::host::TurnStopReason;
 use tokio::sync::watch;
 
 use crate::reasoning::message_from_event;
-use crate::{Change, Message};
+use crate::{Change, Message, MessageRole};
 
 /// Maximum entries one journal read returns.
 pub const JOURNAL_PAGE: usize = 256;
@@ -77,6 +78,19 @@ impl JournalEntry {
         matches!(
             self.event().map(|event| &event.data),
             Some(EventData::TurnCompleted(_))
+        )
+    }
+
+    /// Reports whether this entry closes a turn with a final answer, the only
+    /// outcome that acknowledges the turn's input.
+    pub fn answers_turn(&self) -> bool {
+        matches!(
+            self.event().map(|event| &event.data),
+            Some(EventData::TurnCompleted(data))
+                if data.final_message_id.is_some()
+                    && data
+                        .termination_reason
+                        .is_some_and(|reason| reason != TurnStopReason::MaxTurnRequests)
         )
     }
 
@@ -236,6 +250,50 @@ impl Journal {
             .source
             .read_journal(after, limit.clamp(1, JOURNAL_PAGE))
             .await?)
+    }
+
+    /// Returns the entries already recorded after this cursor without waiting.
+    ///
+    /// Suits frame-driven hosts that poll on a tick. Returns an empty page
+    /// when caught up, and [`crate::SvitError::LoopFailed`] once a failed
+    /// loop's entries were all returned.
+    pub async fn ready(&mut self) -> crate::SvitResult<Vec<JournalEntry>> {
+        let mut entries: Vec<JournalEntry> = self.buffered.drain(..).collect();
+        if entries.is_empty() {
+            let state = self.loop_state.borrow_and_update().clone();
+            entries = self
+                .source
+                .read_journal(self.position, JOURNAL_PAGE)
+                .await?;
+            if entries.is_empty()
+                && let LoopState::Failed(diagnostic) = state
+            {
+                return Err(crate::SvitError::LoopFailed(diagnostic));
+            }
+        }
+        if let Some(last) = entries.last() {
+            self.position = last.position;
+        }
+        Ok(entries)
+    }
+
+    /// Returns the final agent message of the next answered turn.
+    ///
+    /// Skips entries until a turn completes with a final answer. Returns
+    /// `Ok(None)` when the loop stops first.
+    pub async fn next_reply(&mut self) -> crate::SvitResult<Option<Message>> {
+        let mut answer = None;
+        while let Some(entry) = self.next().await? {
+            if let Some(message) = entry.message()
+                && message.role == MessageRole::Agent
+            {
+                answer = Some(message);
+            }
+            if entry.answers_turn() && answer.is_some() {
+                return Ok(answer);
+            }
+        }
+        Ok(None)
     }
 
     /// Returns the next entry, waiting while the loop is open.

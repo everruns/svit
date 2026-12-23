@@ -2,8 +2,8 @@
 //! A durable, scriptable runtime for Svit processes.
 //!
 //! [`Svit`] is the primary API. One instance owns a reason/act loop, durable
-//! conversation thread, serializable [`Process`], inbox, outbox, and event
-//! observers. [Everruns](https://github.com/everruns/everruns) implements the
+//! conversation thread, serializable [`Process`], inbox, and [`Journal`]
+//! cursors that observe commits and loop events in one order. [Everruns](https://github.com/everruns/everruns) implements the
 //! current loop behind this contract.
 //!
 //! ```no_run
@@ -16,11 +16,12 @@
 //!     .await?;
 //!
 //! let inbox = svit.inbox();
-//! let mut outbox = svit.outbox();
+//! let mut journal = svit.journal();
 //! svit.start()?;
 //! inbox.send(Message::user("Remember that the release color is blue.")).await?;
-//! let reply = outbox.recv().await?;
-//! println!("{}", reply.text().unwrap_or_default());
+//! if let Some(reply) = journal.next_reply().await? {
+//!     println!("{}", reply.text().unwrap_or_default());
+//! }
 //!
 //! drop(inbox);
 //! svit.block().await?;
@@ -78,10 +79,7 @@ pub use process::{
     Activation, Change, LogRecord, MessageIntent, Process, ProcessBuilder, ProcessId,
 };
 pub use reasoner::Reasoner;
-pub use reasoning::{
-    Events, Inbox, ObserveError, Outbox, Svit, SvitBuilder, SvitError, SvitEvent, SvitResult,
-    SvitResumeBuilder,
-};
+pub use reasoning::{Inbox, Svit, SvitBuilder, SvitError, SvitResult, SvitResumeBuilder};
 #[doc(hidden)]
 pub mod __private {
     pub use svit_macros::{compile_svit_script, validate_svit_script, validate_svit_script_file};

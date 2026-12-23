@@ -74,7 +74,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     let inbox = svit.inbox();
-    let mut outbox = svit.outbox();
+    let mut journal = svit.journal();
 
     svit.start()?;
     inbox
@@ -83,7 +83,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ))
         .await?;
 
-    let reply = outbox.recv().await?;
+    let reply = journal.next_reply().await?.ok_or("the agent stopped")?;
     drop(inbox);
     svit.block().await?;
 

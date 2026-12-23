@@ -154,7 +154,7 @@ The following scenarios execute with assertions and deterministic output under
   nested public snapshot envelope.
 - reasoning startup reads its compact Everruns checkpoint and required paged
   EventLog suffix without decoding history from `/thread`; canonical appends
-  are observable through `SvitEvent::CanonicalEvent`.
+  are observable as journal event entries.
 - a process transaction cut reclaims the envelopes it orphans and strands
   nothing: no stored blob survives without a base, transaction, thread event,
   checkpoint, or snapshot referencing it, and the cut boundary still resumes to

@@ -144,9 +144,12 @@ classification as embedded JSON, source code, or Markdown. Formatted lines are
 cached by selection and width, and each frame gives the scroll view only its
 visible window. These presentation bounds prevent render work from scaling with
 the entire process tree and do not change committed process state.
-`SvitEvent::Committed` is deliberately notification-only. `SvitEvent::CanonicalEvent`
-and `SvitEvent::Message` are likewise host observations over the paged event
-history, not process-tree nodes. The atomic `Svit::read_versioned` operation
+A journal commit entry is deliberately notification-only: a `Change` carries
+paths and hashes, not values. Journal event entries and the messages projected
+from them are host observations over the canonical history, not process-tree
+nodes. The journal cursor is the only live observation API; the earlier
+broadcast `SvitEvent`, `Events`, and `Outbox` channels were removed because
+they could reorder a reply before the commits that produced it. The atomic `Svit::read_versioned` operation
 returns an owned value/version observation and keeps the mutable process tree
 behind the Svit abstraction.
 `svit::Svit` assembles the Everruns host internally and exposes one complete
