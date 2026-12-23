@@ -428,6 +428,7 @@ impl Change {
     }
 
     /// Rebuilds the change one stored transaction committed.
+    #[cfg(feature = "persistence-turso")]
     pub(crate) fn from_transaction(transaction: &crate::ProcessTransaction) -> Self {
         Self {
             version: transaction.process_version_after,
