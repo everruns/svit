@@ -105,7 +105,7 @@ and the checks that grade it:
   "opening": "Please close ticket t1 and tell the customer.",
   "user": {"goal": "Get t1 closed and the customer told.", "knows": ["The customer is Ada."]},
   "world": {
-    "tickets": [{"id": "t1", "status": "open", "customer": "ada@example.com"}],
+    "tickets": [{"id": "t1", "status": "open", "customer": "Ada"}],
     "outbox": []
   },
   "checks": [{"in": "tickets", "where": {"id": "t1"}, "expect": {"status": "closed"}, "desc": "t1 closed"}],
