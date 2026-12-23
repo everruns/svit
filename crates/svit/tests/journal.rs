@@ -4,7 +4,7 @@ use everruns_test_support::{
     LLMSIM_MODEL_ID, LlmSimConfig, SimToolCall, SimTurn, llm_sim_provider,
 };
 use serde_json::json;
-use svit::{JournalEntry, JournalRecord, Message, Reasoner, Svit, SvitError, value};
+use svit::{JournalEntry, Message, Reasoner, Svit, SvitError, value};
 
 fn scripted(turns: Vec<SimTurn>) -> Reasoner {
     Reasoner::new(
@@ -142,7 +142,7 @@ async fn a_failed_loop_ends_the_cursor_with_its_diagnostic() {
 #[tokio::test]
 #[cfg(feature = "persistence-turso")]
 async fn a_persisted_journal_survives_a_new_svit_and_matches_the_store() {
-    use svit::{Process, TursoProcessStore};
+    use svit::{JournalRecord, Process, TursoProcessStore};
 
     let store = TursoProcessStore::memory().await.unwrap();
     let process = store
